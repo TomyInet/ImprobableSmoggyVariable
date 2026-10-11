@@ -1487,6 +1487,16 @@
         return new Blob([arr], { type: mime });
     }
 
+    function sheetSyncWarning(syncStatus) {
+        if (syncStatus === 'failed') {
+            return '<div class="time-label">Attendance was saved, but Google Sheets could not be updated. Ask an administrator to check the Sheets connection.</div>';
+        }
+        if (syncStatus === 'unavailable') {
+            return '<div class="time-label">Google Sheets could not be checked. The attendance database was used.</div>';
+        }
+        return '';
+    }
+
     // ── SCANNER (unified QR + Facial Recognition) ──
     // QR and face events share the attendance endpoint, but only a server-issued
     // one-use recognition token can authorize a Face Recognition event.
@@ -1500,19 +1510,27 @@
             body:JSON.stringify({ studentId: decodedText, method: method || 'QR Code', recognitionToken })
         })
         .then(async r => {
-            const data = await r.json();
-            if (!r.ok && data.status !== 'service_unavailable') throw new Error(data.message || 'Attendance request failed');
+            let data = {};
+            try { data = await r.json(); } catch (_) {}
+            const handledRejections = ['service_unavailable', 'face_not_recognized', 'qr_disabled_saturday', 'training_window_restricted'];
+            if (!r.ok && !handledRejections.includes(data.status)) {
+                const error = new Error(data.message || `Attendance request failed (HTTP ${r.status}).`);
+                error.httpStatus = r.status;
+                error.apiStatus = data.status || null;
+                throw error;
+            }
             return data;
         }).then(data => {
             const methodTag = data.method ? '<div class="time-label">via ' + data.method + '</div>' : '';
             if (data.status === 'success') {
-                statusDiv.className = 'status-success';
-                statusDiv.innerHTML = '\u2713 '+escHtml(data.attendanceStatus || 'Attendance Recorded')+'<br><strong>'+escHtml(data.name)+'</strong><div class="time-label">'+escHtml(data.time || '')+(data.confidence !== undefined && data.confidence !== null ? ' · confidence '+Number(data.confidence).toFixed(3) : '')+'</div>'+methodTag;
+                const syncWarning = sheetSyncWarning(data.sheetSyncStatus);
+                statusDiv.className = syncWarning ? 'status-duplicate' : 'status-success';
+                statusDiv.innerHTML = '\u2713 '+escHtml(data.attendanceStatus || 'Attendance Recorded')+'<br><strong>'+escHtml(data.name)+'</strong><div class="time-label">'+escHtml(data.time || '')+(data.confidence !== undefined && data.confidence !== null ? ' · confidence '+Number(data.confidence).toFixed(3) : '')+'</div>'+methodTag+syncWarning;
                 showRecognizedStudentCard(data.studentId || decodedText, method === 'QR Code' ? 1 : (confidence || data.confidence), method);
                 loadAttendanceStudents();
             } else if (data.status === 'duplicate') {
                 statusDiv.className = 'status-duplicate';
-                statusDiv.innerHTML = '\u26a0\ufe0f Already Present<br><strong>'+escHtml(data.name)+'</strong><div class="time-label">Time already logged · confidence '+Number(data.confidence ?? (method === 'QR Code' ? 1 : 0)).toFixed(3)+'</div>';
+                statusDiv.innerHTML = '\u26a0\ufe0f Already Present<br><strong>'+escHtml(data.name)+'</strong><div class="time-label">Time already logged · confidence '+Number(data.confidence ?? (method === 'QR Code' ? 1 : 0)).toFixed(3)+'</div>'+sheetSyncWarning(data.sheetSyncStatus);
                 showRecognizedStudentCard(data.studentId || decodedText, method === 'QR Code' ? 1 : (confidence || data.confidence), method);
                 loadAttendanceStudents();
             } else if (data.status === 'checked_out') {
@@ -1522,7 +1540,7 @@
                 loadAttendanceStudents();
             } else if (data.status === 'overridden') {
                 statusDiv.className = 'status-duplicate';
-                statusDiv.innerHTML = '\u21bb Updated to Late<br><strong>'+escHtml(data.name)+'</strong><div class="time-label">Absent auto-overridden on re-scan · confidence '+Number(data.confidence ?? (method === 'QR Code' ? 1 : 0)).toFixed(3)+'</div>'+methodTag;
+                statusDiv.innerHTML = '\u21bb Updated to Late<br><strong>'+escHtml(data.name)+'</strong><div class="time-label">Absent auto-overridden on re-scan · confidence '+Number(data.confidence ?? (method === 'QR Code' ? 1 : 0)).toFixed(3)+'</div>'+methodTag+sheetSyncWarning(data.sheetSyncStatus);
                 showRecognizedStudentCard(data.studentId || decodedText, method === 'QR Code' ? 1 : (confidence || data.confidence), method);
                 loadAttendanceStudents();
             } else if (data.status === 'ambiguous') {
@@ -1538,10 +1556,28 @@
             } else if (data.status === 'service_unavailable') {
                 statusDiv.className = 'status-error';
                 statusDiv.innerHTML = '\u26a0\ufe0f Attendance temporarily unavailable<br><div class="time-label">'+escHtml(data.message || 'Please try again shortly.')+'</div>';
+            } else if (data.status === 'qr_disabled_saturday' || data.status === 'training_window_restricted') {
+                statusDiv.className = 'status-error';
+                statusDiv.textContent = '⚠️ ' + (data.message || 'Attendance scanning is currently restricted.');
             } else { throw new Error(); }
             setTimeout(() => { statusDiv.className = ''; statusDiv.innerText = 'Ready to Scan...'; isProcessing = false; }, 4000);
-        }).catch(() => {
-            statusDiv.className = 'status-error'; statusDiv.innerText = '\u274c Connection Error';
+        }).catch(error => {
+            const httpStatus = Number(error && error.httpStatus);
+            let message;
+            if (httpStatus === 401) {
+                message = 'Your session expired or is no longer valid. Sign in again, then retry.';
+            } else if (httpStatus === 403) {
+                message = 'This account cannot record attendance. Sign in with an administrator account that has attendance access.';
+            } else if (httpStatus === 400) {
+                message = error.message || 'Check the selected organisation and scan details, then retry.';
+            } else if (httpStatus >= 500) {
+                message = 'The attendance server could not process this scan. Retry; if it continues, an administrator should check the app logs.';
+            } else if (!httpStatus && /failed to fetch|networkerror|load failed/i.test(String(error && error.message || ''))) {
+                message = 'Could not reach the attendance server. Check your connection and retry.';
+            } else {
+                message = error && error.message || 'Attendance request failed. Please retry.';
+            }
+            statusDiv.className = 'status-error'; statusDiv.innerText = '\u274c ' + message;
             setTimeout(() => { statusDiv.className = ''; statusDiv.innerText = 'Ready to Scan...'; isProcessing = false; }, 3000);
         });
     }
