@@ -1,0 +1,351 @@
+﻿STARTUP: cwd C:\Users\Geoff\Downloads\Estrada-attendance\Estrada-attendance __dirname C:\Users\Geoff\Downloads\Estrada-attendance\Estrada-attendance MONGODB_URI set? true
+node.exe : ⚠️ MongoDB is disabled because MONGODB_URI is missing or contains a placeholder.
+At line:1 char:311
++ ... ttendance'; & 'C:\Program Files\nodejs\node.exe' index.js 2>&1 | Out- ...
++                 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : NotSpecified: (⚠️ MongoDB is d... a placeholder.:String) [], RemoteException
+    + FullyQualifiedErrorId : NativeCommandError
+ 
+   The server will still start in limited mode, but database-backed features will be unavailable.
+⚠️ Skipping MongoDB connection because DB is disabled.
+🚀 Attendance server running on port 8080 (bound to 0.0.0.0)
+attendance/students error: GaxiosError: invalid_grant: Invalid JWT: Token must be a short-lived token (60 minutes) and 
+in a reasonable timeframe. Check your iat and exp values in the JWT claim.
+    at Gaxios._request 
+(C:\Users\Geoff\Downloads\Estrada-attendance\Estrada-attendance\node_modules\gaxios\build\src\gaxios.js:142:23)
+    at process.processTicksAndRejections (node:internal/process/task_queues:104:5)
+    at async GoogleToken._GoogleToken_requestToken 
+(C:\Users\Geoff\Downloads\Estrada-attendance\Estrada-attendance\node_modules\gtoken\build\src\index.js:241:19)
+    at async GoogleToken._GoogleToken_getTokenAsync 
+(C:\Users\Geoff\Downloads\Estrada-attendance\Estrada-attendance\node_modules\gtoken\build\src\index.js:160:16)
+    at async JWT.refreshTokenNoCache (C:\Users\Geoff\Downloads\Estrada-attendance\Estrada-attendance\node_modules\googl
+e-auth-library\build\src\auth\jwtclient.js:173:23)
+    at async JWT.getRequestMetadataAsync (C:\Users\Geoff\Downloads\Estrada-attendance\Estrada-attendance\node_modules\g
+oogle-auth-library\build\src\auth\oauth2client.js:333:17)
+    at async JWT.requestAsync (C:\Users\Geoff\Downloads\Estrada-attendance\Estrada-attendance\node_modules\google-auth-
+library\build\src\auth\oauth2client.js:418:23)
+    at async loadRosterIntoCache (C:\Users\Geoff\Downloads\Estrada-attendance\Estrada-attendance\index.js:303:30)
+    at async C:\Users\Geoff\Downloads\Estrada-attendance\Estrada-attendance\index.js:626:9 {
+  config: {
+    method: 'POST',
+    url: 'https://www.googleapis.com/oauth2/v4/token',
+    data: {
+      grant_type: '<<REDACTED> - See `errorRedactor` option in `gaxios` for configuration>.',
+      assertion: '<<REDACTED> - See `errorRedactor` option in `gaxios` for configuration>.'
+    },
+    headers: {
+      'Content-Type': 'application/x-www-form-urlencoded',
+      'User-Agent': 'google-api-nodejs-client/9.15.1',
+      'x-goog-api-client': 'gl-node/24.18.0',
+      Accept: 'application/json'
+    },
+    responseType: 'json',
+    retryConfig: {
+      httpMethodsToRetry: [Array],
+      currentRetryAttempt: 0,
+      retry: 3,
+      noResponseRetries: 2,
+      retryDelayMultiplier: 2,
+      timeOfFirstRequest: 1783438803228,
+      totalTimeout: 9007199254740991,
+      maxRetryDelay: 9007199254740991,
+      statusCodesToRetry: [Array]
+    },
+    paramsSerializer: [Function: paramsSerializer],
+    body: '<<REDACTED> - See `errorRedactor` option in `gaxios` for configuration>.',
+    validateStatus: [Function: validateStatus],
+    errorRedactor: [Function: defaultErrorRedactor]
+  },
+  response: {
+    config: {
+      method: 'POST',
+      url: 'https://www.googleapis.com/oauth2/v4/token',
+      data: [Object],
+      headers: [Object],
+      responseType: 'json',
+      retryConfig: [Object],
+      paramsSerializer: [Function: paramsSerializer],
+      body: '<<REDACTED> - See `errorRedactor` option in `gaxios` for configuration>.',
+      validateStatus: [Function: validateStatus],
+      errorRedactor: [Function: defaultErrorRedactor]
+    },
+    data: {
+      error: 'invalid_grant',
+      error_description: 'Invalid JWT: Token must be a short-lived token (60 minutes) and in a reasonable timeframe. 
+Check your iat and exp values in the JWT claim.'
+    },
+    headers: {
+      'alt-svc': 'h3=":443"; ma=2592000,h3-29=":443"; ma=2592000',
+      'content-encoding': 'gzip',
+      'content-type': 'application/json; charset=UTF-8',
+      date: 'Tue, 07 Jul 2026 23:40:03 GMT',
+      server: 'scaffolding on HTTPServer2',
+      'transfer-encoding': 'chunked',
+      vary: 'Origin, X-Origin, Referer',
+      'x-content-type-options': 'nosniff',
+      'x-frame-options': 'SAMEORIGIN',
+      'x-xss-protection': '0'
+    },
+    status: 400,
+    statusText: 'Bad Request',
+    request: { responseURL: 'https://www.googleapis.com/oauth2/v4/token' }
+  },
+  error: undefined,
+  status: 400,
+  Symbol(gaxios-gaxios-error): '6.7.1'
+}
+attendance/students error: GaxiosError: invalid_grant: Invalid JWT: Token must be a short-lived token (60 minutes) and 
+in a reasonable timeframe. Check your iat and exp values in the JWT claim.
+    at Gaxios._request 
+(C:\Users\Geoff\Downloads\Estrada-attendance\Estrada-attendance\node_modules\gaxios\build\src\gaxios.js:142:23)
+    at process.processTicksAndRejections (node:internal/process/task_queues:104:5)
+    at async GoogleToken._GoogleToken_requestToken 
+(C:\Users\Geoff\Downloads\Estrada-attendance\Estrada-attendance\node_modules\gtoken\build\src\index.js:241:19)
+    at async GoogleToken._GoogleToken_getTokenAsync 
+(C:\Users\Geoff\Downloads\Estrada-attendance\Estrada-attendance\node_modules\gtoken\build\src\index.js:160:16)
+    at async JWT.refreshTokenNoCache (C:\Users\Geoff\Downloads\Estrada-attendance\Estrada-attendance\node_modules\googl
+e-auth-library\build\src\auth\jwtclient.js:173:23)
+    at async JWT.getRequestMetadataAsync (C:\Users\Geoff\Downloads\Estrada-attendance\Estrada-attendance\node_modules\g
+oogle-auth-library\build\src\auth\oauth2client.js:333:17)
+    at async JWT.requestAsync (C:\Users\Geoff\Downloads\Estrada-attendance\Estrada-attendance\node_modules\google-auth-
+library\build\src\auth\oauth2client.js:418:23)
+    at async loadRosterIntoCache (C:\Users\Geoff\Downloads\Estrada-attendance\Estrada-attendance\index.js:303:30)
+    at async C:\Users\Geoff\Downloads\Estrada-attendance\Estrada-attendance\index.js:626:9 {
+  config: {
+    method: 'POST',
+    url: 'https://www.googleapis.com/oauth2/v4/token',
+    data: {
+      grant_type: '<<REDACTED> - See `errorRedactor` option in `gaxios` for configuration>.',
+      assertion: '<<REDACTED> - See `errorRedactor` option in `gaxios` for configuration>.'
+    },
+    headers: {
+      'Content-Type': 'application/x-www-form-urlencoded',
+      'User-Agent': 'google-api-nodejs-client/9.15.1',
+      'x-goog-api-client': 'gl-node/24.18.0',
+      Accept: 'application/json'
+    },
+    responseType: 'json',
+    retryConfig: {
+      httpMethodsToRetry: [Array],
+      currentRetryAttempt: 0,
+      retry: 3,
+      noResponseRetries: 2,
+      retryDelayMultiplier: 2,
+      timeOfFirstRequest: 1783438845616,
+      totalTimeout: 9007199254740991,
+      maxRetryDelay: 9007199254740991,
+      statusCodesToRetry: [Array]
+    },
+    paramsSerializer: [Function: paramsSerializer],
+    body: '<<REDACTED> - See `errorRedactor` option in `gaxios` for configuration>.',
+    validateStatus: [Function: validateStatus],
+    errorRedactor: [Function: defaultErrorRedactor]
+  },
+  response: {
+    config: {
+      method: 'POST',
+      url: 'https://www.googleapis.com/oauth2/v4/token',
+      data: [Object],
+      headers: [Object],
+      responseType: 'json',
+      retryConfig: [Object],
+      paramsSerializer: [Function: paramsSerializer],
+      body: '<<REDACTED> - See `errorRedactor` option in `gaxios` for configuration>.',
+      validateStatus: [Function: validateStatus],
+      errorRedactor: [Function: defaultErrorRedactor]
+    },
+    data: {
+      error: 'invalid_grant',
+      error_description: 'Invalid JWT: Token must be a short-lived token (60 minutes) and in a reasonable timeframe. 
+Check your iat and exp values in the JWT claim.'
+    },
+    headers: {
+      'alt-svc': 'h3=":443"; ma=2592000,h3-29=":443"; ma=2592000',
+      'content-encoding': 'gzip',
+      'content-type': 'application/json; charset=UTF-8',
+      date: 'Tue, 07 Jul 2026 23:40:46 GMT',
+      server: 'scaffolding on HTTPServer2',
+      'transfer-encoding': 'chunked',
+      vary: 'Origin, X-Origin, Referer',
+      'x-content-type-options': 'nosniff',
+      'x-frame-options': 'SAMEORIGIN',
+      'x-xss-protection': '0'
+    },
+    status: 400,
+    statusText: 'Bad Request',
+    request: { responseURL: 'https://www.googleapis.com/oauth2/v4/token' }
+  },
+  error: undefined,
+  status: 400,
+  Symbol(gaxios-gaxios-error): '6.7.1'
+}
+attendance/students error: GaxiosError: invalid_grant: Invalid JWT: Token must be a short-lived token (60 minutes) and 
+in a reasonable timeframe. Check your iat and exp values in the JWT claim.
+    at Gaxios._request 
+(C:\Users\Geoff\Downloads\Estrada-attendance\Estrada-attendance\node_modules\gaxios\build\src\gaxios.js:142:23)
+    at process.processTicksAndRejections (node:internal/process/task_queues:104:5)
+    at async GoogleToken._GoogleToken_requestToken 
+(C:\Users\Geoff\Downloads\Estrada-attendance\Estrada-attendance\node_modules\gtoken\build\src\index.js:241:19)
+    at async GoogleToken._GoogleToken_getTokenAsync 
+(C:\Users\Geoff\Downloads\Estrada-attendance\Estrada-attendance\node_modules\gtoken\build\src\index.js:160:16)
+    at async JWT.refreshTokenNoCache (C:\Users\Geoff\Downloads\Estrada-attendance\Estrada-attendance\node_modules\googl
+e-auth-library\build\src\auth\jwtclient.js:173:23)
+    at async JWT.getRequestMetadataAsync (C:\Users\Geoff\Downloads\Estrada-attendance\Estrada-attendance\node_modules\g
+oogle-auth-library\build\src\auth\oauth2client.js:333:17)
+    at async JWT.requestAsync (C:\Users\Geoff\Downloads\Estrada-attendance\Estrada-attendance\node_modules\google-auth-
+library\build\src\auth\oauth2client.js:418:23)
+    at async loadRosterIntoCache (C:\Users\Geoff\Downloads\Estrada-attendance\Estrada-attendance\index.js:303:30)
+    at async C:\Users\Geoff\Downloads\Estrada-attendance\Estrada-attendance\index.js:626:9 {
+  config: {
+    method: 'POST',
+    url: 'https://www.googleapis.com/oauth2/v4/token',
+    data: {
+      grant_type: '<<REDACTED> - See `errorRedactor` option in `gaxios` for configuration>.',
+      assertion: '<<REDACTED> - See `errorRedactor` option in `gaxios` for configuration>.'
+    },
+    headers: {
+      'Content-Type': 'application/x-www-form-urlencoded',
+      'User-Agent': 'google-api-nodejs-client/9.15.1',
+      'x-goog-api-client': 'gl-node/24.18.0',
+      Accept: 'application/json'
+    },
+    responseType: 'json',
+    retryConfig: {
+      httpMethodsToRetry: [Array],
+      currentRetryAttempt: 0,
+      retry: 3,
+      noResponseRetries: 2,
+      retryDelayMultiplier: 2,
+      timeOfFirstRequest: 1783438895052,
+      totalTimeout: 9007199254740991,
+      maxRetryDelay: 9007199254740991,
+      statusCodesToRetry: [Array]
+    },
+    paramsSerializer: [Function: paramsSerializer],
+    body: '<<REDACTED> - See `errorRedactor` option in `gaxios` for configuration>.',
+    validateStatus: [Function: validateStatus],
+    errorRedactor: [Function: defaultErrorRedactor]
+  },
+  response: {
+    config: {
+      method: 'POST',
+      url: 'https://www.googleapis.com/oauth2/v4/token',
+      data: [Object],
+      headers: [Object],
+      responseType: 'json',
+      retryConfig: [Object],
+      paramsSerializer: [Function: paramsSerializer],
+      body: '<<REDACTED> - See `errorRedactor` option in `gaxios` for configuration>.',
+      validateStatus: [Function: validateStatus],
+      errorRedactor: [Function: defaultErrorRedactor]
+    },
+    data: {
+      error: 'invalid_grant',
+      error_description: 'Invalid JWT: Token must be a short-lived token (60 minutes) and in a reasonable timeframe. 
+Check your iat and exp values in the JWT claim.'
+    },
+    headers: {
+      'alt-svc': 'h3=":443"; ma=2592000,h3-29=":443"; ma=2592000',
+      'content-encoding': 'gzip',
+      'content-type': 'application/json; charset=UTF-8',
+      date: 'Tue, 07 Jul 2026 23:41:35 GMT',
+      server: 'scaffolding on HTTPServer2',
+      'transfer-encoding': 'chunked',
+      vary: 'Origin, X-Origin, Referer',
+      'x-content-type-options': 'nosniff',
+      'x-frame-options': 'SAMEORIGIN',
+      'x-xss-protection': '0'
+    },
+    status: 400,
+    statusText: 'Bad Request',
+    request: { responseURL: 'https://www.googleapis.com/oauth2/v4/token' }
+  },
+  error: undefined,
+  status: 400,
+  Symbol(gaxios-gaxios-error): '6.7.1'
+}
+attendance/students error: GaxiosError: invalid_grant: Invalid JWT: Token must be a short-lived token (60 minutes) and 
+in a reasonable timeframe. Check your iat and exp values in the JWT claim.
+    at Gaxios._request 
+(C:\Users\Geoff\Downloads\Estrada-attendance\Estrada-attendance\node_modules\gaxios\build\src\gaxios.js:142:23)
+    at process.processTicksAndRejections (node:internal/process/task_queues:104:5)
+    at async GoogleToken._GoogleToken_requestToken 
+(C:\Users\Geoff\Downloads\Estrada-attendance\Estrada-attendance\node_modules\gtoken\build\src\index.js:241:19)
+    at async GoogleToken._GoogleToken_getTokenAsync 
+(C:\Users\Geoff\Downloads\Estrada-attendance\Estrada-attendance\node_modules\gtoken\build\src\index.js:160:16)
+    at async JWT.refreshTokenNoCache (C:\Users\Geoff\Downloads\Estrada-attendance\Estrada-attendance\node_modules\googl
+e-auth-library\build\src\auth\jwtclient.js:173:23)
+    at async JWT.getRequestMetadataAsync (C:\Users\Geoff\Downloads\Estrada-attendance\Estrada-attendance\node_modules\g
+oogle-auth-library\build\src\auth\oauth2client.js:333:17)
+    at async JWT.requestAsync (C:\Users\Geoff\Downloads\Estrada-attendance\Estrada-attendance\node_modules\google-auth-
+library\build\src\auth\oauth2client.js:418:23)
+    at async loadRosterIntoCache (C:\Users\Geoff\Downloads\Estrada-attendance\Estrada-attendance\index.js:303:30)
+    at async C:\Users\Geoff\Downloads\Estrada-attendance\Estrada-attendance\index.js:626:9 {
+  config: {
+    method: 'POST',
+    url: 'https://www.googleapis.com/oauth2/v4/token',
+    data: {
+      grant_type: '<<REDACTED> - See `errorRedactor` option in `gaxios` for configuration>.',
+      assertion: '<<REDACTED> - See `errorRedactor` option in `gaxios` for configuration>.'
+    },
+    headers: {
+      'Content-Type': 'application/x-www-form-urlencoded',
+      'User-Agent': 'google-api-nodejs-client/9.15.1',
+      'x-goog-api-client': 'gl-node/24.18.0',
+      Accept: 'application/json'
+    },
+    responseType: 'json',
+    retryConfig: {
+      httpMethodsToRetry: [Array],
+      currentRetryAttempt: 0,
+      retry: 3,
+      noResponseRetries: 2,
+      retryDelayMultiplier: 2,
+      timeOfFirstRequest: 1783438896744,
+      totalTimeout: 9007199254740991,
+      maxRetryDelay: 9007199254740991,
+      statusCodesToRetry: [Array]
+    },
+    paramsSerializer: [Function: paramsSerializer],
+    body: '<<REDACTED> - See `errorRedactor` option in `gaxios` for configuration>.',
+    validateStatus: [Function: validateStatus],
+    errorRedactor: [Function: defaultErrorRedactor]
+  },
+  response: {
+    config: {
+      method: 'POST',
+      url: 'https://www.googleapis.com/oauth2/v4/token',
+      data: [Object],
+      headers: [Object],
+      responseType: 'json',
+      retryConfig: [Object],
+      paramsSerializer: [Function: paramsSerializer],
+      body: '<<REDACTED> - See `errorRedactor` option in `gaxios` for configuration>.',
+      validateStatus: [Function: validateStatus],
+      errorRedactor: [Function: defaultErrorRedactor]
+    },
+    data: {
+      error: 'invalid_grant',
+      error_description: 'Invalid JWT: Token must be a short-lived token (60 minutes) and in a reasonable timeframe. 
+Check your iat and exp values in the JWT claim.'
+    },
+    headers: {
+      'alt-svc': 'h3=":443"; ma=2592000,h3-29=":443"; ma=2592000',
+      'content-encoding': 'gzip',
+      'content-type': 'application/json; charset=UTF-8',
+      date: 'Tue, 07 Jul 2026 23:41:37 GMT',
+      server: 'scaffolding on HTTPServer2',
+      'transfer-encoding': 'chunked',
+      vary: 'Origin, X-Origin, Referer',
+      'x-content-type-options': 'nosniff',
+      'x-frame-options': 'SAMEORIGIN',
+      'x-xss-protection': '0'
+    },
+    status: 400,
+    statusText: 'Bad Request',
+    request: { responseURL: 'https://www.googleapis.com/oauth2/v4/token' }
+  },
+  error: undefined,
+  status: 400,
+  Symbol(gaxios-gaxios-error): '6.7.1'
+}

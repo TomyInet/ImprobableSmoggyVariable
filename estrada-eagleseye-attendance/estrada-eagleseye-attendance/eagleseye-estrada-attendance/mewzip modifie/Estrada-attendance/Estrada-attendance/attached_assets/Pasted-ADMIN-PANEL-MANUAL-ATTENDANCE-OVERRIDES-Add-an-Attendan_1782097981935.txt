@@ -1,0 +1,220 @@
+ADMIN PANEL - MANUAL ATTENDANCE OVERRIDES
+
+Add an "Attendance Management" page accessible only by Administrators and Attendance Moderators.
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+STUDENT SEARCH
+
+At the top of the page, include:
+
+🔍 Search Student
+
+Search by:
+• Last Name
+• First Name
+• LRN
+
+Search must be:
+• Case-insensitive
+• Support partial matching
+• Display results instantly
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+SEARCH RESULTS
+
+Display each student as a card or table row:
+
+Name: Juan Dela Cruz
+LRN: 123456789012
+Grade & Section: Grade 10 - Rizal
+
+Buttons:
+
+🟢 Present
+🟡 Late
+🔴 Absent
+📋 View Attendance History
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+MARK PRESENT
+
+Clicking "Present" opens a modal.
+
+Student:
+Juan Dela Cruz
+
+Status:
+Present
+
+Time In:
+[ Auto-filled with current time ]
+(Editable)
+
+Reason (Optional):
+[________________]
+
+Buttons:
+Cancel
+Confirm
+
+After confirmation:
+
+• Update today's attendance record
+• If no record exists, create one
+• Status = Present
+• Time In = Selected Time
+• Save to Google Sheets
+• Create Override Log entry
+
+Success message:
+
+✅ Juan Dela Cruz has been marked PRESENT.
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+MARK LATE
+
+Clicking "Late" opens a modal.
+
+Student:
+Juan Dela Cruz
+
+Status:
+Late
+
+Time In:
+[ Current Time ]
+(Editable)
+
+Minutes Late:
+(Auto calculated from 7:30 AM)
+
+Reason (Optional):
+[________________]
+
+Buttons:
+Cancel
+Confirm
+
+After confirmation:
+
+• Update today's attendance
+• Status = Late
+• Time In = Selected Time
+• Calculate Minutes Late
+• Save Override Log
+
+Success message:
+
+✅ Juan Dela Cruz has been marked LATE.
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+MARK ABSENT
+
+Clicking "Absent" opens a confirmation modal.
+
+Student:
+Juan Dela Cruz
+
+Status:
+Absent
+
+Time In:
+--
+
+Reason:
+[________________]
+
+Buttons:
+Cancel
+Confirm
+
+After confirmation:
+
+• Update or create today's attendance record
+• Status = Absent
+• Time In = --
+• Minutes Late = 0
+• Save Override Log
+
+Success message:
+
+✅ Juan Dela Cruz has been marked ABSENT.
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+BULK ACTIONS
+
+Allow multiple student selection with checkboxes.
+
+Actions:
+
+✓ Mark Selected Present
+✓ Mark Selected Late
+✓ Mark Selected Absent
+
+Confirmation:
+
+"You are about to update 15 students."
+
+Cancel | Confirm
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+TODAY'S ATTENDANCE DASHBOARD
+
+Display summary cards:
+
+🟢 Present: 34
+🟡 Late: 5
+🔴 Absent: 2
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+ATTENDANCE HISTORY
+
+Clicking "View Attendance History" displays:
+
+Date          Status     Time In
+----------------------------------
+Jun 22        Late       7:46 AM
+Jun 21        Present    7:14 AM
+Jun 20        Present    7:09 AM
+Jun 19        Absent     --
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+OVERRIDE LOG
+
+Display a searchable table.
+
+Timestamp | Moderator | Student | Old Status | New Status | Old Time | New Time | Reason
+
+Include filters:
+• Today
+• This Week
+• This Month
+• Moderator
+• Student
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+SAFETY RULES
+
+• Only Administrators and Attendance Moderators can access this page.
+• Every manual change must be written to the Override Log.
+• Never delete attendance records.
+• If today's attendance does not exist, create it automatically.
+• Every status change should update the Discord webhook with:
+
+🔧 Manual Attendance Override
+
+Student: Juan Dela Cruz
+Status: Late
+Time In: 7:46 AM
+Modified By: SquidyValour
+Timestamp: June 22, 2026 7:50 AM

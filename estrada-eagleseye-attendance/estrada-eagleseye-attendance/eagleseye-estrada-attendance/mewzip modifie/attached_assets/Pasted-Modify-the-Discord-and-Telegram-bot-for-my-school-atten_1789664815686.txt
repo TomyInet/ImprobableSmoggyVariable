@@ -1,0 +1,127 @@
+Modify the Discord and Telegram bot for my school attendance system.
+
+Add and support these commands:
+
+ATTENDANCE
+- `/attendance` - Show today's complete attendance.
+- `/present <name>` - Mark a student as Present.
+- `/late <name>` - Mark a student as Late.
+- `/absent <name>` - Mark a student as Absent.
+- `/excuse <name> <reason>` - Mark a student as Excused and save the reason.
+- `/status <name>` - Show the student's current attendance status.
+- `/unmarked` - Show all students who are still Unmarked.
+- `/reset <name>` - Reset today's status to Unmarked.
+
+STUDENT RECORDS
+- `/student <name>` - Show the student's information.
+- `/record <name>` - Show the student's attendance history.
+- `/stats <name>` - Show total Present, Late, Excused, and Absent records.
+- `/students` - List all registered students.
+- `/search <name>` - Search for students.
+
+REPORTS
+- `/today` - Show today's attendance summary.
+- `/date <YYYY-MM-DD>` - Show attendance for a specific date.
+- `/month` - Show the current month's attendance summary.
+- `/export` - Export attendance data to XLSX.
+- `/lates` - List students with Late records.
+- `/absents` - List students with Absent records.
+- `/excused` - List students with Excused records.
+
+NOTIFICATIONS
+- `/notify` - Send the current attendance summary.
+- `/notifyabsent` - Send the absent-student list.
+- `/notifylate` - Send the late-student list.
+
+ADMIN
+- `/admin` - Open admin controls.
+- `/addstudent <name> <ID>` - Add a student.
+- `/removestudent <name>` - Remove a student.
+- `/editstudent <name>` - Modify student information.
+- `/setface <name>` - Register or update the student's face data.
+- `/removeface <name>` - Remove the student's registered face data.
+- `/lock` - Lock manual attendance editing.
+- `/unlock` - Unlock manual attendance editing.
+- `/settings` - Modify attendance system settings.
+- `/logs` - Show recent bot activity.
+
+SYSTEM
+- `/help` - Show all available commands.
+- `/statusbot` - Show the bot and Google Sheets connection status.
+- `/test` - Test the Google Sheets and bot connections.
+
+NAME MATCHING
+
+When a command accepts a student name, support partial-name matching.
+
+For example, if the registered student is:
+
+`Lorzano, Kheann Joy`
+
+and I enter:
+
+`/present Lorzano`
+
+the bot must find and use:
+
+`Lorzano, Kheann Joy`
+
+Name matching must be case-insensitive. These should all match the same student:
+
+`Lorzano`
+`lorzano`
+`LORZANO`
+`LoRzAnO`
+
+The bot should match against the student's first name, last name, or relevant portion of their full registered name.
+
+If exactly one student matches, automatically use that student.
+
+If multiple students match, do not randomly choose one. Display all matching students and ask for a more specific name.
+
+Example:
+
+`/present Santos`
+
+Response:
+
+`Multiple students found:`
+`1. Santos, Maria`
+`2. Santos, John`
+`3. Santos, Angel`
+
+`Please provide a more specific name.`
+
+If no student matches:
+
+`❌ Student not found: Lorzano`
+
+Always preserve the student's exact registered name when displaying and saving records.
+
+GOOGLE SHEETS
+
+Continue using the existing connected Google Sheets attendance data as the source of truth.
+
+Do not create a separate conflicting attendance database.
+
+When attendance is modified, update the correct student's row and the correct date column in Google Sheets.
+
+The attendance statuses are:
+
+- Present
+- Late
+- Excused
+- Absent
+- Unmarked
+
+Make sure Discord and Telegram use the same attendance data and remain synchronised.
+
+PERMISSIONS
+
+Only authorised administrators can manually modify attendance, add/remove/modify students, manage face registrations, lock/unlock attendance, export records, modify settings, and view administrative logs.
+
+Regular users should only have access to appropriate viewing commands.
+
+Do not modify completed historical attendance periods unless an authorised administrator explicitly requests it.
+
+Keep the existing bot functionality intact. Only add or modify the features required above, and do not break existing Discord, Telegram, Google Sheets, QR attendance, or facial-recognition functionality.

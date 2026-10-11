@@ -1,0 +1,12 @@
+modules = ["nodejs-24"]
+[deployment]
+deploymentTarget = "autoscale"
+run = ["node", "estrada-eagleseye-attendance/estrada-eagleseye-attendance/eagleseye-estrada-attendance/mewzip modifie/index.js"]
+build = ["npm", "ci", "--prefix", "estrada-eagleseye-attendance/estrada-eagleseye-attendance", "--omit=dev"]
+
+[nix]
+channel = "stable-25_05"
+
+[[ports]]
+localPort = 5000
+externalPort = 80

@@ -1,0 +1,2 @@
+- [In-app process restarts](app-process-restart.md) — full server restarts need a supervisor; exiting the server alone may stop the managed workflow.
+- [Current-day attendance source](attendance-source-of-truth.md) — derive today’s marks from the selected live sheet; never let stale MongoDB marks repopulate blank cells.
