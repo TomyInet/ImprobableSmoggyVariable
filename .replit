@@ -2,7 +2,7 @@ modules = ["nodejs-24"]
 [deployment]
 deploymentTarget = "autoscale"
 run = ["node", "estrada-eagleseye-attendance/estrada-eagleseye-attendance/eagleseye-estrada-attendance/mewzip modifie/index.js"]
-build = ["npm", "ci", "--prefix", "estrada-eagleseye-attendance/estrada-eagleseye-attendance", "--omit=dev"]
+build = ["bash", "-c", "rm -rf 'estrada-eagleseye-attendance/estrada-eagleseye-attendance/eagleseye-estrada-attendance/mewzip modifie/Estrada-attendance/Estrada-attendance/node_modules' && npm ci --prefix 'estrada-eagleseye-attendance/estrada-eagleseye-attendance' --omit=dev"]
 
 [nix]
 channel = "stable-25_05"
