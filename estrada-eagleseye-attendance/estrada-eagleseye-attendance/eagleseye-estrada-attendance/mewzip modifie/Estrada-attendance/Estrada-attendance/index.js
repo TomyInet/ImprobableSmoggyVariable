@@ -396,7 +396,7 @@ function getSection36FeatureStatus(settings, featureKey, fallbackValue = true) {
 function isWithinTrainingWindow(date = new Date()) {
     const c = getManilaComponents(date);
     const minutes = (c.hour * 60) + c.minute;
-    return minutes >= (9 * 60) && minutes < (16 * 60);
+    return minutes >= (4 * 60) && minutes < (16 * 60);
 }
 const adminSchema = new mongoose.Schema({
     name: { type: String, required: true },
@@ -603,8 +603,7 @@ async function connectReplitDb() {
 }
 
 // Returns individual Manila time components safely via Intl API (no double-conversion bug)
-function getManilaComponents() {
-    const now = new Date();
+function getManilaComponents(now = new Date()) {
     const fmt = new Intl.DateTimeFormat('en-US', {
         timeZone: 'Asia/Manila',
         year: 'numeric', month: '2-digit', day: '2-digit',
@@ -3616,7 +3615,7 @@ app.post('/api/scan', requireAuth, requirePermission('modify_attendance'), async
     if (section36.trainingPeriodRestrictions && !isWithinTrainingWindow()) {
         return res.status(403).json({
             status: 'training_window_restricted',
-            message: 'Attendance scans are only accepted between 9:00 AM and 4:00 PM for this organisation.',
+            message: 'Attendance scans are only accepted between 4:00 AM and 4:00 PM Manila time for this organisation.',
         });
     }
 
