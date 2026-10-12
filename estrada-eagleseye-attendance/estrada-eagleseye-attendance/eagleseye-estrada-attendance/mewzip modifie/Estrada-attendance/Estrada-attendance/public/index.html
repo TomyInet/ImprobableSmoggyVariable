@@ -643,8 +643,8 @@
         ],
         attendance: [
             { key:'enabled', label:'Attendance system enabled', type:'boolean' },
-            { key:'startTime', label:'Attendance start time', type:'time' },
-            { key:'endTime', label:'Attendance end time', type:'time' },
+            { key:'startTime', label:'Scanner opening time', type:'time', help:'When Training Period Restrictions are enabled, QR and facial-recognition scans open at this Manila time.' },
+            { key:'endTime', label:'Scanner closing time', type:'time', help:'Scans stop at this Manila time; this time is not included in the allowed window.' },
             { key:'lateThreshold', label:'Late threshold (minutes)', type:'number', min:0 },
             { key:'gracePeriod', label:'Grace period (minutes)', type:'number', min:0 },
             { key:'automaticLate', label:'Automatically mark late scans', type:'boolean' },
@@ -668,9 +668,9 @@
         ],
         section36: [
             { key:'qrCheckInOut', label:'Enable QR Check-In/Check-Out', type:'boolean' },
-            { key:'trainingPeriodRestrictions', label:'Enable Training Period Restrictions', type:'boolean' },
+            { key:'trainingPeriodRestrictions', label:'Enable Training Period Restrictions', type:'boolean', help:'When enabled, scan hours come from Attendance > Scanner opening time and Scanner closing time.' },
             { key:'telegramOverrideRequests', label:'Enable Telegram Override Requests', type:'boolean' },
-            { key:'overrideAuthorisation', label:'Enable Override Authorisation', type:'boolean' },
+            { key:'overrideAuthorisation', label:'Enable Override Authorisation', type:'boolean', help:'When enabled, manual, bulk, and check-out overrides wait for approval in the configured Telegram group.' },
             { key:'discordOverrideIntegration', label:'Enable Discord Override Integration', type:'boolean' },
             { key:'crossPlatformOverrideSync', label:'Enable Cross-Platform Override Synchronisation', type:'boolean' },
         ],
@@ -692,10 +692,9 @@
         ],
         telegramBot: [
             { key:'enabled', label:'Enable Telegram bot', type:'boolean' },
-            { key:'token', label:'Bot token', type:'secret', help:'Leave unchanged to keep the saved token.' },
-            { key:'chatId', label:'Target chat ID', type:'text' },
-            { key:'adminUserIds', label:'Administrator user IDs', type:'csv', help:'Separate multiple IDs with commas.' },
-            { key:'adminGroupId', label:'Administrator group ID', type:'text' },
+            { key:'chatId', label:'Notification target chat ID (optional)', type:'text', help:'Override approvals use the Administrator group ID and automatic discovery below.' },
+            { key:'adminUserIds', label:'Additional Telegram approver IDs (optional)', type:'csv', help:'Separate IDs with commas. Leave blank to allow only administrators of the selected group; group-member IDs are discovered automatically.' },
+            { key:'adminGroupId', label:'Administrator group ID', type:'text', help:'Use automatic group discovery below. Telegram groups/supergroups are supported; broadcast channels are not.' },
             { key:'commandPermissions', label:'Command permissions', type:'json' },
             { key:'notificationSettings', label:'Notification settings', type:'json' },
             { key:'messageFormat', label:'Message format', type:'textarea' },
@@ -1096,8 +1095,9 @@
         const values = settingsState[selectedSettingsCategory] || {};
         const definitions = SETTINGS_FIELD_DEFINITIONS[selectedSettingsCategory] || [];
         const knownKeys = new Set(definitions.map((definition) => definition.key));
+        const hiddenKeys = selectedSettingsCategory === 'telegramBot' ? new Set(['token']) : new Set();
         const extraDefinitions = Object.entries(values)
-            .filter(([key]) => !knownKeys.has(key))
+            .filter(([key]) => !knownKeys.has(key) && !hiddenKeys.has(key))
             .map(([key, value]) => ({
                 key,
                 value,
@@ -1109,6 +1109,131 @@
         fields.innerHTML = rendered.length
             ? rendered.join('')
             : '<p style="color:#777;">No editable options are available in this category.</p>';
+        if (selectedSettingsCategory === 'telegramBot') {
+            fields.insertAdjacentHTML('beforeend', `
+                <div class="telegram-setup-panel" style="margin-top:18px;padding:14px;border:1px solid #334155;border-radius:10px;background:#0f172a;">
+                    <h4 style="margin:0 0 8px;">Connect the override approval group</h4>
+                    <p style="margin:0 0 10px;color:#cbd5e1;font-size:.86rem;">
+                        Generate a one-time code below, add the bot to a Telegram group or supergroup (not a broadcast channel), promote it to group admin, then send <code>/connect CODE</code> in that group. The app discovers the group ID for you.
+                        The bot token is read from Replit Secrets as <code>TELEGRAM_BOT_TOKEN</code>; do not paste it here or in chat.
+                    </p>
+                    <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+                        <button class="btn btn-sm btn-dark" type="button" onclick="loadTelegramSetup()">Check bot and refresh groups</button>
+                        <button class="btn btn-sm btn-dark" type="button" onclick="generateTelegramConnectCode()">Generate group code</button>
+                        <button class="btn btn-sm btn-dark" id="telegram-use-polling" type="button" style="display:none;" onclick="enableTelegramPolling()">Switch bot to app polling</button>
+                        <select id="telegram-discovered-groups" aria-label="Discovered Telegram groups" style="min-width:220px;max-width:100%;padding:8px;">
+                            <option value="">No discovered groups yet</option>
+                        </select>
+                        <button class="btn btn-sm" type="button" onclick="saveDiscoveredTelegramGroup()">Use selected group</button>
+                    </div>
+                    <div id="telegram-connect-command" style="display:none;margin-top:10px;color:#e2e8f0;"></div>
+                    <div id="telegram-setup-status" role="status" aria-live="polite" style="margin-top:10px;color:#cbd5e1;font-size:.84rem;">Checking Telegram…</div>
+                </div>`);
+            loadTelegramSetup();
+        }
+    }
+
+    async function loadTelegramSetup() {
+        const status = document.getElementById('telegram-setup-status');
+        if (!status) return;
+        status.textContent = 'Checking Telegram and refreshing discovered groups…';
+        try {
+            const res = await fetch('/api/settings/telegram/discovery', { headers: authHeaders() });
+            const data = await res.json();
+            if (!res.ok || data.status !== 'success') throw new Error(data.message || 'Could not check Telegram.');
+            const select = document.getElementById('telegram-discovered-groups');
+            if (!select) return;
+            const groups = Array.isArray(data.discoveredGroups) ? data.discoveredGroups : [];
+            select.innerHTML = '<option value="">Choose a discovered group</option>' + groups.map((group) => {
+                const id = String(group.chatId || '');
+                const title = String(group.title || 'Telegram group');
+                return `<option value="${escHtml(id)}">${escHtml(title)} · ${escHtml(id)}</option>`;
+            }).join('');
+            if (data.selectedGroupId && groups.some((group) => String(group.chatId) === String(data.selectedGroupId))) {
+                select.value = String(data.selectedGroupId);
+            }
+            const bot = data.bot || {};
+            const pollingButton = document.getElementById('telegram-use-polling');
+            if (pollingButton) pollingButton.style.display = bot.webhookConfigured ? '' : 'none';
+            const messages = [];
+            if (!bot.tokenConfigured) messages.push('Bot token is missing from Replit Secrets for this environment.');
+            else if (!bot.connected) messages.push(`Telegram connection failed: ${bot.error || 'Unknown error.'}`);
+            else messages.push(`Bot connected${bot.username ? ` as @${bot.username}` : ''}.`);
+            if (bot.webhookConfigured) messages.push('A Telegram webhook is also configured; this app uses long polling, so remove the old webhook before group discovery can work.');
+            if (bot.pollingError) messages.push(`Polling issue: ${bot.pollingError}`);
+            if (groups.length) messages.push(`${groups.length} group${groups.length === 1 ? '' : 's'} discovered. Select one and choose “Use selected group”.`);
+            else if (bot.connected) messages.push('No groups discovered for this organisation yet. Generate a code, add the bot to your group, send /connect CODE there, then refresh this list.');
+            status.textContent = messages.join(' ');
+        } catch (err) {
+            status.textContent = err.message || 'Could not check Telegram.';
+        }
+    }
+
+    async function generateTelegramConnectCode() {
+        const status = document.getElementById('telegram-setup-status');
+        const commandDisplay = document.getElementById('telegram-connect-command');
+        if (status) status.textContent = 'Generating a one-time group code…';
+        try {
+            const res = await fetch('/api/settings/telegram/connect-code', {
+                method: 'POST',
+                headers: authHeaders({ 'Content-Type': 'application/json' }),
+                body: JSON.stringify({}),
+            });
+            const data = await res.json();
+            if (!res.ok || data.status !== 'success') throw new Error(data.message || 'Could not generate a group code.');
+            if (commandDisplay) {
+                commandDisplay.style.display = '';
+                commandDisplay.innerHTML = `Send this command in the Telegram group: <code>${escHtml(data.command)}</code>${data.botUsername ? ` to <b>@${escHtml(data.botUsername)}</b>` : ''}. It expires in 15 minutes.`;
+            }
+            if (status) status.textContent = 'Code ready. Add the bot to the intended group, promote it to group admin, and send the command shown above.';
+        } catch (err) {
+            if (status) status.textContent = err.message || 'Could not generate a group code.';
+        }
+    }
+
+    async function enableTelegramPolling() {
+        const status = document.getElementById('telegram-setup-status');
+        if (!confirm('This removes the webhook currently set on this Telegram bot so the attendance app can receive group messages by polling. Pending Telegram updates will be kept. Continue?')) return;
+        if (status) status.textContent = 'Switching Telegram to app polling…';
+        try {
+            const res = await fetch('/api/settings/telegram/use-polling', {
+                method: 'POST',
+                headers: authHeaders({ 'Content-Type': 'application/json' }),
+                body: JSON.stringify({}),
+            });
+            const data = await res.json();
+            if (!res.ok || data.status !== 'success') throw new Error(data.message || 'Could not switch Telegram polling mode.');
+            await loadTelegramSetup();
+            if (status) status.textContent += ` ${data.message || ''}`;
+        } catch (err) {
+            if (status) status.textContent = err.message || 'Could not switch Telegram polling mode.';
+        }
+    }
+
+    async function saveDiscoveredTelegramGroup() {
+        const select = document.getElementById('telegram-discovered-groups');
+        const status = document.getElementById('telegram-setup-status');
+        const groupId = select?.value || '';
+        if (!groupId) {
+            if (status) status.textContent = 'Choose a discovered Telegram group first.';
+            return;
+        }
+        if (status) status.textContent = 'Validating the group and saving it…';
+        try {
+            const res = await fetch('/api/settings/telegram/select-group', {
+                method: 'POST',
+                headers: authHeaders({ 'Content-Type': 'application/json' }),
+                body: JSON.stringify({ groupId }),
+            });
+            const data = await res.json();
+            if (!res.ok || data.status !== 'success') throw new Error(data.message || 'Could not save the Telegram group.');
+            settingsState.telegramBot = data.settings?.telegramBot || settingsState.telegramBot || {};
+            const groupField = document.querySelector('#settings-fields [data-setting="adminGroupId"]');
+            if (groupField) groupField.value = data.group.chatId;
+            if (status) status.textContent = `Connected ${data.group.title} for ${currentEnvironment} override approvals. The group ID was saved automatically.`;
+        } catch (err) {
+            if (status) status.textContent = err.message || 'Could not save the Telegram group.';
+        }
     }
 
     async function loadSettings() {

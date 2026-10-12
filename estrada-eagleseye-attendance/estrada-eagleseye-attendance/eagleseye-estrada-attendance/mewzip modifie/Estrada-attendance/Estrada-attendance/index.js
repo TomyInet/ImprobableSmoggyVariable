@@ -250,12 +250,14 @@ let overrideApprovalCollection = createNoopCollection();
 let notificationFailureCollection = createNoopCollection();
 let faceRecognitionLogCollection = createNoopCollection();
 let telegramOrgSelectionCollection = createNoopCollection();
+let telegramDiscoveredGroupCollection = createNoopCollection();
+let telegramConnectChallengeCollection = createNoopCollection();
 const faceRecognitionTokens = new Map();
 const dailySummaryTimers = new Map();
 let lastAbsenceCutoffRun = '';
 
 if (!DB_ENABLED) {
-    rosterCollection = scanLogCollection = attendanceCollection = overrideLogCollection = overrideApprovalCollection = notificationFailureCollection = faceRecognitionLogCollection = createNoopCollection();
+    rosterCollection = scanLogCollection = attendanceCollection = overrideLogCollection = overrideApprovalCollection = notificationFailureCollection = faceRecognitionLogCollection = telegramDiscoveredGroupCollection = telegramConnectChallengeCollection = createNoopCollection();
 }
 
 // ─── ORGANIZATIONS (multi-tenant isolation) ─────────────────────────────────
@@ -291,7 +293,7 @@ const DEFAULT_SETTINGS = {
     general: { verboseLogging: false },
     organisation: { verboseLogging: false },
     attendance: {
-        enabled: true, startTime: '07:00', endTime: '17:00', lateThreshold: 15,
+        enabled: true, startTime: '04:00', endTime: '16:00', lateThreshold: 15,
         gracePeriod: 0, automaticLate: true, automaticAbsent: true,
         automaticAbsentTime: '07:31', automaticClosing: false,
         allowAfterClosing: false, administratorOverride: true, duplicateScanCooldown: 10,
@@ -363,9 +365,16 @@ async function getOrganizationSettings(orgId, environment = 'production') {
     const defaults = createDefaultSettingsDocument()[environment] || deepCloneSettings(DEFAULT_SETTINGS);
     if (!orgId || !SettingsModel) return defaults;
     const stored = await SettingsModel.findOne({ orgId }).lean();
-    return stored?.environments?.[environment]
-        ? deepMergeSettings(defaults, stored.environments[environment])
-        : defaults;
+    const storedSettings = stored?.environments?.[environment];
+    const settings = storedSettings ? deepMergeSettings(defaults, storedSettings) : defaults;
+    // The old 07:00–17:00 pair was the shipped default, not a custom scanner schedule.
+    // Move only that untouched legacy default to the new 04:00–16:00 baseline.
+    if (storedSettings?.attendance?.startTime === '07:00'
+        && storedSettings?.attendance?.endTime === '17:00') {
+        settings.attendance.startTime = DEFAULT_SETTINGS.attendance.startTime;
+        settings.attendance.endTime = DEFAULT_SETTINGS.attendance.endTime;
+    }
+    return settings;
 }
 
 function getDefaultSection36Settings() {
@@ -393,10 +402,34 @@ function getSection36FeatureStatus(settings, featureKey, fallbackValue = true) {
     return fallbackValue;
 }
 
-function isWithinTrainingWindow(date = new Date()) {
+function timeOfDayToMinutes(value) {
+    if (typeof value !== 'string') return null;
+    const match = value.match(/^([01]\d|2[0-3]):([0-5]\d)$/);
+    return match ? (Number(match[1]) * 60) + Number(match[2]) : null;
+}
+
+function formatTimeLabel(value) {
+    const minutes = timeOfDayToMinutes(value);
+    if (minutes === null) return String(value || '');
+    const hour = Math.floor(minutes / 60);
+    return `${(hour % 12) || 12}:${String(minutes % 60).padStart(2, '0')} ${hour < 12 ? 'AM' : 'PM'}`;
+}
+
+function isValidScanTimeWindow(startTime, endTime) {
+    const startMinutes = timeOfDayToMinutes(startTime);
+    const endMinutes = timeOfDayToMinutes(endTime);
+    return startMinutes !== null && endMinutes !== null && startMinutes < endMinutes;
+}
+
+function isWithinTrainingWindow(
+    date = new Date(),
+    startTime = DEFAULT_SETTINGS.attendance.startTime,
+    endTime = DEFAULT_SETTINGS.attendance.endTime,
+) {
+    if (!isValidScanTimeWindow(startTime, endTime)) return false;
     const c = getManilaComponents(date);
     const minutes = (c.hour * 60) + c.minute;
-    return minutes >= (4 * 60) && minutes < (16 * 60);
+    return minutes >= timeOfDayToMinutes(startTime) && minutes < timeOfDayToMinutes(endTime);
 }
 const adminSchema = new mongoose.Schema({
     name: { type: String, required: true },
@@ -505,6 +538,8 @@ async function connectDb() {
     notificationFailureCollection = db.collection('Notification Failures');
     faceRecognitionLogCollection = db.collection('Face Recognition Logs');
     telegramOrgSelectionCollection = db.collection('Telegram Organization Selections');
+    telegramDiscoveredGroupCollection = db.collection('Telegram Organization Groups');
+    telegramConnectChallengeCollection = db.collection('Telegram Group Connect Challenges');
 
     // Attendance records are organization-scoped. Older records predate the
     // spreadsheetId field and belong to the primary spreadsheet.
@@ -535,6 +570,9 @@ async function connectDb() {
         overrideApprovalCollection.createIndex({ requesterUsername: 1, createdAt: -1 }),
         faceRecognitionLogCollection.createIndex({ orgId: 1, timestamp: -1 }),
         telegramOrgSelectionCollection.createIndex({ chatId: 1 }, { unique: true }),
+        telegramDiscoveredGroupCollection.createIndex({ orgId: 1, environment: 1, chatId: 1 }, { unique: true }),
+        telegramConnectChallengeCollection.createIndex({ challengeHash: 1 }, { unique: true }),
+        telegramConnectChallengeCollection.createIndex({ expiresAt: 1 }, { expireAfterSeconds: 0 }),
     ]);
 
     OrganizationModel = mongoose.model('Organization', organizationSchema);
@@ -876,9 +914,13 @@ let discordBotReadyPromise = null;
 let telegramBotReadyPromise = null;
 let telegramPolling = false;
 let telegramPollingPromise = null;
+let telegramPollerRetryTimer = null;
 let telegramUpdateOffset = 0;
 let telegramChatId = TELEGRAM_CHAT_ID || null;
 let telegramBotUsername = '';
+let telegramBotId = null;
+let telegramPollingLastError = '';
+const telegramDiscoveredGroupCache = new Map();
 
 async function logDiscordFailure(context, err) {
     console.error(`Discord bot notification failed (${context}):`, err && err.message ? err.message : err);
@@ -1018,6 +1060,11 @@ function telegramApiUrl(method) {
     return `https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/${method}`;
 }
 
+function safeTelegramError(err) {
+    const message = String(err?.message || err || 'Telegram request failed.');
+    return TELEGRAM_BOT_TOKEN ? message.split(TELEGRAM_BOT_TOKEN).join('[redacted]') : message;
+}
+
 async function telegramApi(method, params = {}) {
     const response = await fetch(telegramApiUrl(method), {
         method: 'POST',
@@ -1101,10 +1148,59 @@ function createOverridePayloadHash(actionType, payload, file = null) {
 async function getTelegramOverrideConfig(orgId, environment) {
     const settings = await getOrganizationSettings(orgId, environment);
     const config = settings?.telegramBot || {};
-    const groupId = String(
-        config.adminGroupId || config.chatId || TELEGRAM_CHAT_ID || telegramChatId || '',
-    ).trim();
+    const groupId = String(config.adminGroupId || config.chatId || '').trim();
     return { groupId, adminIds: getTelegramAdminIdSet(config.adminUserIds) };
+}
+
+async function rememberTelegramGroup(chat, orgId, environment) {
+    if (!chat || !['group', 'supergroup'].includes(chat.type)
+        || chat.id === undefined || chat.id === null || !orgId || !environment) {
+        return null;
+    }
+    const now = new Date();
+    const group = {
+        chatId: String(chat.id),
+        orgId: String(orgId),
+        environment: String(environment),
+        title: String(chat.title || chat.username || `Telegram ${chat.type}`).slice(0, 200),
+        type: chat.type,
+        lastSeenAt: now,
+    };
+    try {
+        await telegramDiscoveredGroupCollection.updateOne(
+            { orgId: group.orgId, environment: group.environment, chatId: group.chatId },
+            { $set: group, $setOnInsert: { firstSeenAt: now } },
+            { upsert: true },
+        );
+    } catch (err) {
+        console.warn('Could not save discovered Telegram group:', err.message);
+        return null;
+    }
+    const cacheKey = `${group.orgId}:${group.environment}:${group.chatId}`;
+    telegramDiscoveredGroupCache.set(cacheKey, group);
+    return group;
+}
+
+async function getTelegramDiscoveredGroups(orgId, environment) {
+    const filter = { orgId: String(orgId), environment: String(environment) };
+    let storedGroups = [];
+    try {
+        storedGroups = await telegramDiscoveredGroupCollection.find(filter)
+            .sort({ lastSeenAt: -1 })
+            .limit(50)
+            .toArray();
+    } catch (err) {
+        console.warn('Could not load discovered Telegram groups:', err.message);
+    }
+    const groupsById = new Map(storedGroups.map((group) => [String(group.chatId), group]));
+    for (const group of telegramDiscoveredGroupCache.values()) {
+        if (group.orgId === filter.orgId && group.environment === filter.environment) {
+            groupsById.set(String(group.chatId), group);
+        }
+    }
+    return [...groupsById.values()]
+        .sort((left, right) => new Date(right.lastSeenAt || 0) - new Date(left.lastSeenAt || 0))
+        .slice(0, 50);
 }
 
 function approvalError(message, status = 503) {
@@ -1130,7 +1226,7 @@ async function createTelegramOverrideApproval({
 
     const { groupId } = await getTelegramOverrideConfig(orgCtx.orgId, orgCtx.environment);
     if (!groupId) {
-        throw approvalError('Configure a Telegram administrator group before requesting an attendance override.');
+        throw approvalError('Telegram approval group is not set. In Settings > Telegram Bot, add the bot to a Telegram group (not a channel), send /connect in the group, then select it from the discovered groups list.');
     }
     const group = await telegramApi('getChat', { chat_id: groupId });
     if (!['group', 'supergroup'].includes(group.type)) {
@@ -1168,7 +1264,7 @@ async function createTelegramOverrideApproval({
         boundedReason ? `<b>Reason:</b> ${escapeTelegramHtml(boundedReason)}` : '',
         `<b>Organization:</b> ${escapeTelegramHtml(orgName)} (${escapeTelegramHtml(orgCtx.environment)})`,
         '',
-        '@ShaneValor please review. The first authorized Yes or No decides this request.',
+        'A Telegram group administrator, please review. The first authorized Yes or No decides this request.',
     ].filter(Boolean).join('\n');
 
     try {
@@ -1202,6 +1298,10 @@ async function createTelegramOverrideApproval({
 async function beginOrResumeTelegramOverride(req, orgCtx, actionType, payloadHash, summary, reason) {
     const requestId = String(req.headers['x-override-approval-id'] || '').trim();
     if (!requestId) {
+        const section36 = await getSection36Settings(orgCtx.orgId, orgCtx.environment);
+        if (!getSection36FeatureStatus(section36, 'overrideAuthorisation', true)) {
+            return { authorized: true, requestId: null, decisionBy: null };
+        }
         return {
             pending: true,
             ...(await createTelegramOverrideApproval({ req, orgCtx, actionType, payloadHash, summary, reason })),
@@ -1276,9 +1376,7 @@ async function completeTelegramOverrideRequest(requestId, status, result = null,
 
 async function isTelegramOverrideApprover(from, request) {
     const userId = String(from?.id || '');
-    const username = String(from?.username || '').replace(/^@/, '').toLowerCase();
     if (!userId) return false;
-    if (username === 'shanevalor') return true;
 
     try {
         const { adminIds } = await getTelegramOverrideConfig(request.orgId, request.environment);
@@ -1617,13 +1715,71 @@ async function handleTelegramUpdate(update) {
     if (!message || !message.chat) return;
     const chatType = message.chat.type;
     if (!['group', 'supergroup'].includes(chatType)) return;
+
+    const text = String(message.text || '').trim();
     if (!telegramChatId) {
         telegramChatId = String(message.chat.id);
         console.log(`✅ Telegram group discovered: ${message.chat.title || telegramChatId}`);
     }
+    const commandParts = text.startsWith('/') ? text.slice(1).split(/\s+/) : [];
+    const commandToken = (commandParts[0] || '').split('@')[0].toLowerCase();
+    if (commandToken === 'connect') {
+        const code = String(commandParts[1] || '').trim().toUpperCase();
+        if (!code) {
+            await sendTelegramBotMessage(
+                'To connect this group, generate a one-time group code in the app under Settings > Telegram Bot, then send /connect CODE here.',
+                message.chat.id,
+            );
+            return;
+        }
+        const challengeHash = crypto.createHash('sha256').update(code).digest('hex');
+        const now = new Date();
+        const challenge = await telegramConnectChallengeCollection.findOne({
+            challengeHash,
+            status: 'pending',
+            expiresAt: { $gt: now },
+        });
+        if (!challenge) {
+            await sendTelegramBotMessage('That group code is invalid, expired, or already used. Generate a new code in the app settings.', message.chat.id);
+            return;
+        }
+        const claimed = await telegramConnectChallengeCollection.updateOne(
+            { challengeHash, status: 'pending', expiresAt: { $gt: now } },
+            { $set: { status: 'connecting', chatId: String(message.chat.id), claimedAt: now } },
+        );
+        if (!claimed.modifiedCount) {
+            await sendTelegramBotMessage('That group code has already been used or expired. Generate a new one in the app settings.', message.chat.id);
+            return;
+        }
+        try {
+            const group = await rememberTelegramGroup(message.chat, challenge.orgId, challenge.environment);
+            if (!group) throw new Error('The group could not be saved to the attendance database.');
+            await telegramConnectChallengeCollection.updateOne(
+                { challengeHash, status: 'connecting', chatId: String(message.chat.id) },
+                { $set: { status: 'used', connectedAt: new Date() } },
+            );
+            await sendTelegramBotMessage(
+                `✅ Connected <b>${escapeTelegramHtml(group.title)}</b> for <b>${escapeTelegramHtml(challenge.orgName || 'the selected organisation')}</b> (${escapeTelegramHtml(challenge.environment)}). Return to app settings and refresh the group list.`,
+                message.chat.id,
+            );
+        } catch (err) {
+            await telegramConnectChallengeCollection.updateOne(
+                { challengeHash, status: 'connecting', chatId: String(message.chat.id) },
+                { $set: { status: 'pending' }, $unset: { chatId: '', claimedAt: '' } },
+            ).catch(() => {});
+            await sendTelegramBotMessage(`The group could not be connected: ${safeTelegramError(err)}`, message.chat.id);
+        }
+        return;
+    }
+    if (commandToken === 'groupid') {
+        await sendTelegramBotMessage(
+            `<b>${escapeTelegramHtml(message.chat.title || 'This Telegram group')}</b>\nGroup ID: <code>${escapeTelegramHtml(message.chat.id)}</code>\nTo connect it to an organisation, generate a code in app settings and send /connect CODE here.`,
+            message.chat.id,
+        );
+        return;
+    }
     if (String(message.chat.id) !== String(telegramChatId)) return;
 
-    const text = String(message.text || '').trim();
     if (text.startsWith('/')) {
         const parts = text.slice(1).split(/\s+/);
         const command = (parts.shift() || '').split('@')[0].toLowerCase();
@@ -1688,11 +1844,13 @@ async function pollTelegramUpdates() {
                 timeout: 25,
                 allowed_updates: ['message', 'callback_query'],
             });
+            telegramPollingLastError = '';
             for (const update of updates) {
                 telegramUpdateOffset = update.update_id + 1;
                 await handleTelegramUpdate(update);
             }
         } catch (err) {
+            telegramPollingLastError = safeTelegramError(err);
             if (/409|conflict|terminated by other getUpdates/i.test(err.message || '')) {
                 console.error('⚠️ Telegram polling conflict: another process is using this bot token. Retrying in 15 seconds.');
                 await logDiscordFailure('telegram-polling-conflict', err);
@@ -1705,6 +1863,28 @@ async function pollTelegramUpdates() {
     }
 }
 
+function scheduleTelegramPollerRetry() {
+    if (telegramPollerRetryTimer) return;
+    telegramPollerRetryTimer = setTimeout(async () => {
+        telegramPollerRetryTimer = null;
+        if (telegramPolling || !TELEGRAM_BOT_TOKEN) return;
+        try {
+            const acquired = await acquireTelegramPollingLock();
+            if (acquired) {
+                telegramPolling = true;
+                telegramPollingLastError = '';
+                if (!telegramPollingPromise) telegramPollingPromise = pollTelegramUpdates();
+                return;
+            }
+        } catch (err) {
+            telegramPollingLastError = safeTelegramError(err);
+            console.warn('Telegram poller lock retry failed:', telegramPollingLastError);
+        }
+        scheduleTelegramPollerRetry();
+    }, 15000);
+    telegramPollerRetryTimer.unref?.();
+}
+
 function ensureTelegramBot() {
     if (telegramBotReadyPromise) return telegramBotReadyPromise;
     if (!TELEGRAM_BOT_TOKEN) {
@@ -1715,13 +1895,27 @@ function ensureTelegramBot() {
     telegramBotReadyPromise = telegramApi('getMe')
         .then(async (bot) => {
             telegramBotUsername = bot.username || '';
-            const acquired = await acquireTelegramPollingLock();
-            if (!acquired) return false;
+            telegramBotId = bot.id || null;
+            let acquired = false;
+            try {
+                acquired = await acquireTelegramPollingLock();
+            } catch (err) {
+                telegramPollingLastError = safeTelegramError(err);
+                console.warn('Telegram is connected, but this instance could not acquire the polling lock:', telegramPollingLastError);
+                scheduleTelegramPollerRetry();
+                return true;
+            }
+            if (!acquired) {
+                scheduleTelegramPollerRetry();
+                return true;
+            }
             telegramPolling = true;
             if (!telegramPollingPromise) telegramPollingPromise = pollTelegramUpdates();
             telegramApi('setMyCommands', {
                 commands: [
                     { command: 'start', description: 'Connect this group and show help' },
+                { command: 'connect', description: 'Connect this group for override approvals' },
+                { command: 'groupid', description: 'Show this group ID and setup steps' },
                     { command: 'help', description: 'Show attendance bot commands' },
                     { command: 'today', description: 'Show today’s attendance counts' },
                     { command: 'summary', description: 'Show today’s attendance counts' },
@@ -1737,6 +1931,7 @@ function ensureTelegramBot() {
             return true;
         })
         .catch(async (err) => {
+            telegramPollingLastError = safeTelegramError(err);
             await logDiscordFailure('telegram-login', err);
             return false;
         });
@@ -2607,6 +2802,172 @@ app.get('/api/settings', requireAuth, requirePermission('modify_settings'), asyn
     return res.json({ status: 'success', organisation: orgCtx, environment, settings: publicSettings(currentSettings) });
 });
 
+app.get('/api/settings/telegram/discovery', requireAuth, requirePermission('modify_settings'), async (req, res) => {
+    if (!SettingsModel) return res.status(503).json({ status: 'error', message: 'Settings require MongoDB to be connected.' });
+    const orgCtx = getActiveOrgContext(req);
+    if (!orgCtx?.orgId) return res.status(400).json({ status: 'error', message: 'Select an organisation first.' });
+
+    const environment = activeEnvironment(req);
+    const settings = await getOrganizationSettings(orgCtx.orgId, environment);
+    const config = settings.telegramBot || {};
+    const result = {
+        status: 'success',
+        bot: {
+            tokenConfigured: Boolean(TELEGRAM_BOT_TOKEN),
+            connected: false,
+            username: null,
+            error: null,
+            webhookConfigured: false,
+            pollingError: telegramPollingLastError || null,
+        },
+        selectedGroupId: String(config.adminGroupId || ''),
+        discoveredGroups: await getTelegramDiscoveredGroups(orgCtx.orgId, environment),
+    };
+
+    if (!TELEGRAM_BOT_TOKEN) {
+        result.bot.error = 'TELEGRAM_BOT_TOKEN is missing from Replit Secrets for this app environment.';
+        return res.json(result);
+    }
+
+    try {
+        const bot = await telegramApi('getMe');
+        telegramBotId = bot.id || telegramBotId;
+        telegramBotUsername = bot.username || telegramBotUsername;
+        result.bot.connected = true;
+        result.bot.username = telegramBotUsername || null;
+        try {
+            const webhook = await telegramApi('getWebhookInfo');
+            result.bot.webhookConfigured = Boolean(webhook?.url);
+        } catch (err) {
+            result.bot.pollingError = safeTelegramError(err);
+        }
+    } catch (err) {
+        result.bot.error = safeTelegramError(err);
+    }
+
+    return res.json(result);
+});
+
+app.post('/api/settings/telegram/connect-code', requireAuth, requirePermission('modify_settings'), async (req, res) => {
+    if (!SettingsModel) return res.status(503).json({ status: 'error', message: 'Settings require MongoDB to be connected.' });
+    const orgCtx = getActiveOrgContext(req);
+    if (!orgCtx?.orgId) return res.status(400).json({ status: 'error', message: 'Select an organisation first.' });
+    if (!TELEGRAM_BOT_TOKEN) {
+        return res.status(503).json({ status: 'error', message: 'TELEGRAM_BOT_TOKEN is missing from Replit Secrets for this app environment.' });
+    }
+    try {
+        const bot = await telegramApi('getMe');
+        telegramBotId = bot.id || telegramBotId;
+        telegramBotUsername = bot.username || telegramBotUsername;
+    } catch (err) {
+        return res.status(502).json({ status: 'error', message: `Telegram connection failed: ${safeTelegramError(err)}` });
+    }
+
+    const code = crypto.randomBytes(6).toString('hex').toUpperCase();
+    const environment = activeEnvironment(req);
+    const challengeHash = crypto.createHash('sha256').update(code).digest('hex');
+    const createdAt = new Date();
+    const expiresAt = new Date(createdAt.getTime() + (15 * 60 * 1000));
+    await telegramConnectChallengeCollection.insertOne({
+        challengeHash,
+        orgId: String(orgCtx.orgId),
+        orgName: String(orgCtx.orgName || 'Selected organisation').slice(0, 150),
+        environment,
+        requesterUsername: req.admin.username,
+        status: 'pending',
+        createdAt,
+        expiresAt,
+    });
+    return res.json({
+        status: 'success',
+        command: `/connect ${code}`,
+        expiresAt,
+        botUsername: telegramBotUsername || null,
+    });
+});
+
+app.post('/api/settings/telegram/use-polling', requireAuth, requirePermission('modify_settings'), async (req, res) => {
+    if (!TELEGRAM_BOT_TOKEN) {
+        return res.status(503).json({ status: 'error', message: 'TELEGRAM_BOT_TOKEN is missing from Replit Secrets for this app environment.' });
+    }
+    try {
+        await telegramApi('deleteWebhook', { drop_pending_updates: false });
+        telegramPollingLastError = '';
+        if (!telegramPolling) {
+            telegramBotReadyPromise = null;
+            telegramPollingPromise = null;
+            await ensureTelegramBot();
+        }
+        return res.json({
+            status: 'success',
+            message: 'Webhook removed and pending updates preserved. Send /connect in your group, then refresh discovered groups.',
+        });
+    } catch (err) {
+        return res.status(502).json({ status: 'error', message: `Could not switch to app polling: ${safeTelegramError(err)}` });
+    }
+});
+
+app.post('/api/settings/telegram/select-group', requireAuth, requirePermission('modify_settings'), async (req, res) => {
+    if (!SettingsModel) return res.status(503).json({ status: 'error', message: 'Settings require MongoDB to be connected.' });
+    const orgCtx = getActiveOrgContext(req);
+    if (!orgCtx?.orgId) return res.status(400).json({ status: 'error', message: 'Select an organisation first.' });
+    const environment = activeEnvironment(req);
+    if (!TELEGRAM_BOT_TOKEN) {
+        return res.status(503).json({ status: 'error', message: 'TELEGRAM_BOT_TOKEN is missing from Replit Secrets for this app environment.' });
+    }
+
+    const groupId = String(req.body?.groupId || '').trim();
+    if (!groupId) return res.status(400).json({ status: 'error', message: 'Choose a discovered Telegram group.' });
+    const cacheKey = `${orgCtx.orgId}:${environment}:${groupId}`;
+    const discovered = telegramDiscoveredGroupCache.has(cacheKey)
+        ? telegramDiscoveredGroupCache.get(cacheKey)
+        : await telegramDiscoveredGroupCollection.findOne({ orgId: String(orgCtx.orgId), environment, chatId: groupId });
+    if (!discovered) {
+        return res.status(404).json({ status: 'error', message: 'This group has not been discovered yet. Add the bot to the group and send /connect, then refresh the list.' });
+    }
+
+    let chat;
+    try {
+        const bot = await telegramApi('getMe');
+        telegramBotId = bot.id || telegramBotId;
+        telegramBotUsername = bot.username || telegramBotUsername;
+        chat = await telegramApi('getChat', { chat_id: groupId });
+        if (!['group', 'supergroup'].includes(chat.type)) {
+            return res.status(400).json({ status: 'error', message: 'Telegram override approvals require a group or supergroup, not a broadcast channel.' });
+        }
+        const botMember = await telegramApi('getChatMember', { chat_id: groupId, user_id: telegramBotId });
+        if (!['administrator', 'creator'].includes(botMember.status)) {
+            return res.status(400).json({
+                status: 'error',
+                message: `Promote @${telegramBotUsername || 'the bot'} to an administrator in this group so it can verify who approves overrides.`,
+            });
+        }
+        await telegramApi('getChatAdministrators', { chat_id: groupId });
+    } catch (err) {
+        return res.status(400).json({ status: 'error', message: `Telegram could not validate this group: ${safeTelegramError(err)}` });
+    }
+
+    const previous = await getOrganizationSettings(orgCtx.orgId, environment);
+    const next = deepMergeSettings(previous, { telegramBot: { adminGroupId: groupId } });
+    await SettingsModel.updateOne(
+        { orgId: orgCtx.orgId },
+        { $set: { [`environments.${environment}`]: next, updatedBy: req.admin.username, updatedAt: new Date() }, $setOnInsert: { orgId: orgCtx.orgId } },
+        { upsert: true },
+    );
+    await writeActivityLog(req, {
+        category: 'Telegram',
+        action: 'connect_override_group',
+        target: chat.title || groupId,
+        result: 'SUCCESS',
+        environment,
+    });
+    return res.json({
+        status: 'success',
+        group: { chatId: groupId, title: chat.title || discovered.title, type: chat.type },
+        settings: publicSettings(next),
+    });
+});
+
 app.patch('/api/settings', requireAuth, requirePermission('modify_settings'), async (req, res) => {
     if (!SettingsModel) return res.status(503).json({ status: 'error', message: 'Settings require MongoDB to be connected.' });
     const orgCtx = getActiveOrgContext(req);
@@ -2618,6 +2979,15 @@ app.patch('/api/settings', requireAuth, requirePermission('modify_settings'), as
         return res.status(403).json({ status: 'error', message: 'Production is locked.' });
     }
     const next = deepMergeSettings(previous, incoming);
+    if (Object.prototype.hasOwnProperty.call(incoming, 'attendance')) {
+        if (!incoming.attendance || typeof incoming.attendance !== 'object' || Array.isArray(incoming.attendance)
+            || !isValidScanTimeWindow(next.attendance?.startTime, next.attendance?.endTime)) {
+            return res.status(400).json({
+                status: 'error',
+                message: 'Set valid scan times in 24-hour HH:MM format, with the end time later than the start time.',
+            });
+        }
+    }
     for (const key of ['discordBot', 'telegramBot', 'discordWebhook']) {
         if (next[key] && previous[key]) {
             for (const secret of ['token', 'url']) {
@@ -3610,12 +3980,18 @@ app.post('/api/scan', requireAuth, requirePermission('modify_attendance'), async
     const todaySheet = getTodaySheetLabel();   // "22"     — for Sheets column lookup
     const displayTime = getDisplayTime();
     const orgCtx = getActiveOrgContext(req);
-    const section36 = await getSection36Settings(orgCtx.orgId, orgCtx.environment);
+    const scanSettings = await getOrganizationSettings(orgCtx.orgId, orgCtx.environment);
+    const section36 = {
+        ...getDefaultSection36Settings(),
+        ...(scanSettings?.section36 || {}),
+    };
+    const attendanceSettings = scanSettings?.attendance || DEFAULT_SETTINGS.attendance;
 
-    if (section36.trainingPeriodRestrictions && !isWithinTrainingWindow()) {
+    if (section36.trainingPeriodRestrictions
+        && !isWithinTrainingWindow(new Date(), attendanceSettings.startTime, attendanceSettings.endTime)) {
         return res.status(403).json({
             status: 'training_window_restricted',
-            message: 'Attendance scans are only accepted between 4:00 AM and 4:00 PM Manila time for this organisation.',
+            message: `Attendance scans are available from ${formatTimeLabel(attendanceSettings.startTime)} until ${formatTimeLabel(attendanceSettings.endTime)} Manila time (the end time is exclusive).`,
         });
     }
 
