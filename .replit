@@ -1,4 +1,4 @@
-modules = ["nodejs-24"]
+modules = ["nodejs-24", "python-base-3.13"]
 [deployment]
 deploymentTarget = "autoscale"
 run = ["node", "estrada-eagleseye-attendance/estrada-eagleseye-attendance/eagleseye-estrada-attendance/mewzip modifie/index.js"]
