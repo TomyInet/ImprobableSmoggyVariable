@@ -670,7 +670,7 @@
             { key:'qrCheckInOut', label:'Enable QR Check-In/Check-Out', type:'boolean' },
             { key:'trainingPeriodRestrictions', label:'Enable Training Period Restrictions', type:'boolean', help:'When enabled, scan hours come from Attendance > Scanner opening time and Scanner closing time.' },
             { key:'telegramOverrideRequests', label:'Enable Telegram Override Requests', type:'boolean' },
-            { key:'overrideAuthorisation', label:'Enable Override Authorisation', type:'boolean', help:'When enabled, manual, bulk, and check-out overrides wait for approval in the configured Telegram group.' },
+            { key:'overrideAuthorisation', label:'Enable Override Authorisation', type:'boolean', help:'When enabled, manual, bulk, and check-out overrides wait for approval in the configured Telegram group. Turn it off only if you intend to bypass Telegram approval.' },
             { key:'discordOverrideIntegration', label:'Enable Discord Override Integration', type:'boolean' },
             { key:'crossPlatformOverrideSync', label:'Enable Cross-Platform Override Synchronisation', type:'boolean' },
         ],
@@ -694,7 +694,7 @@
             { key:'enabled', label:'Enable Telegram bot', type:'boolean' },
             { key:'chatId', label:'Notification target chat ID (optional)', type:'text', help:'Override approvals use the Administrator group ID and automatic discovery below.' },
             { key:'adminUserIds', label:'Additional Telegram approver IDs (optional)', type:'csv', help:'Separate IDs with commas. Leave blank to allow only administrators of the selected group; group-member IDs are discovered automatically.' },
-            { key:'adminGroupId', label:'Administrator group ID', type:'text', help:'Use automatic group discovery below. Telegram groups/supergroups are supported; broadcast channels are not.' },
+            { key:'adminGroupId', label:'Administrator group ID (auto-filled)', type:'text', readOnly:true, help:'Connect a discovered Telegram group below. Groups/supergroups are supported; broadcast channels are not.' },
             { key:'commandPermissions', label:'Command permissions', type:'json' },
             { key:'notificationSettings', label:'Notification settings', type:'json' },
             { key:'messageFormat', label:'Message format', type:'textarea' },
@@ -1084,8 +1084,9 @@
         const inputType = definition.type === 'secret' ? 'password' : (definition.type === 'number' ? 'number' : (definition.type === 'time' ? 'time' : 'text'));
         const min = definition.min !== undefined ? ` min="${definition.min}"` : '';
         const secret = definition.type === 'secret' ? ' data-setting-secret="true" autocomplete="new-password"' : '';
+        const readOnly = definition.readOnly ? ' readonly aria-readonly="true"' : '';
         const placeholder = definition.type === 'secret' ? ' placeholder="Saved secret — leave unchanged to keep it"' : '';
-        return `<div class="setting-field"><label class="setting-label" for="setting-${key}">${escHtml(definition.label)}</label><input id="setting-${key}" type="${inputType}" data-setting="${key}" data-setting-type="${definition.type}" value="${escHtml(settingDisplayValue(value, definition.type))}"${min}${secret}${placeholder}>${help}</div>`;
+        return `<div class="setting-field"><label class="setting-label" for="setting-${key}">${escHtml(definition.label)}</label><input id="setting-${key}" type="${inputType}" data-setting="${key}" data-setting-type="${definition.type}" value="${escHtml(settingDisplayValue(value, definition.type))}"${min}${secret}${readOnly}${placeholder}>${help}</div>`;
     }
 
     function renderSettingsFields() {
@@ -1114,7 +1115,7 @@
                 <div class="telegram-setup-panel" style="margin-top:18px;padding:14px;border:1px solid #334155;border-radius:10px;background:#0f172a;">
                     <h4 style="margin:0 0 8px;">Connect the override approval group</h4>
                     <p style="margin:0 0 10px;color:#cbd5e1;font-size:.86rem;">
-                        Generate a one-time code below, add the bot to a Telegram group or supergroup (not a broadcast channel), promote it to group admin, then send <code>/connect CODE</code> in that group. The app discovers the group ID for you.
+                        Generate a one-time code below, add the bot to a Telegram group or supergroup (not a broadcast channel), promote it to group admin, then send the displayed command in that group. The app discovers the group ID for you.
                         The bot token is read from Replit Secrets as <code>TELEGRAM_BOT_TOKEN</code>; do not paste it here or in chat.
                     </p>
                     <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
@@ -1162,7 +1163,7 @@
             if (bot.webhookConfigured) messages.push('A Telegram webhook is also configured; this app uses long polling, so remove the old webhook before group discovery can work.');
             if (bot.pollingError) messages.push(`Polling issue: ${bot.pollingError}`);
             if (groups.length) messages.push(`${groups.length} group${groups.length === 1 ? '' : 's'} discovered. Select one and choose “Use selected group”.`);
-            else if (bot.connected) messages.push('No groups discovered for this organisation yet. Generate a code, add the bot to your group, send /connect CODE there, then refresh this list.');
+            else if (bot.connected) messages.push('No groups discovered for this organisation yet. Generate a code, add the bot to your group, send the displayed command there, then refresh this list.');
             status.textContent = messages.join(' ');
         } catch (err) {
             status.textContent = err.message || 'Could not check Telegram.';

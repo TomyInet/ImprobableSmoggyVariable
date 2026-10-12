@@ -1226,7 +1226,7 @@ async function createTelegramOverrideApproval({
 
     const { groupId } = await getTelegramOverrideConfig(orgCtx.orgId, orgCtx.environment);
     if (!groupId) {
-        throw approvalError('Telegram approval group is not set. In Settings > Telegram Bot, add the bot to a Telegram group (not a channel), send /connect in the group, then select it from the discovered groups list.');
+        throw approvalError('Telegram approval group is not set. In Settings > Telegram Bot, generate a group code, add the bot to a Telegram group (not a broadcast channel), send the displayed command there, then refresh and select that group.');
     }
     const group = await telegramApi('getChat', { chat_id: groupId });
     if (!['group', 'supergroup'].includes(group.type)) {
@@ -1726,8 +1726,9 @@ async function handleTelegramUpdate(update) {
     if (commandToken === 'connect') {
         const code = String(commandParts[1] || '').trim().toUpperCase();
         if (!code) {
+            const connectCommand = `/connect${telegramBotUsername ? `@${telegramBotUsername}` : ''} CODE`;
             await sendTelegramBotMessage(
-                'To connect this group, generate a one-time group code in the app under Settings > Telegram Bot, then send /connect CODE here.',
+                `To connect this group, generate a one-time code under Settings &gt; Telegram Bot, then send <code>${escapeTelegramHtml(connectCommand)}</code> here.`,
                 message.chat.id,
             );
             return;
@@ -1772,8 +1773,9 @@ async function handleTelegramUpdate(update) {
         return;
     }
     if (commandToken === 'groupid') {
+        const connectCommand = `/connect${telegramBotUsername ? `@${telegramBotUsername}` : ''} CODE`;
         await sendTelegramBotMessage(
-            `<b>${escapeTelegramHtml(message.chat.title || 'This Telegram group')}</b>\nGroup ID: <code>${escapeTelegramHtml(message.chat.id)}</code>\nTo connect it to an organisation, generate a code in app settings and send /connect CODE here.`,
+            `<b>${escapeTelegramHtml(message.chat.title || 'This Telegram group')}</b>\nGroup ID: <code>${escapeTelegramHtml(message.chat.id)}</code>\nTo connect it to an organisation, generate a code in app settings and send <code>${escapeTelegramHtml(connectCommand)}</code> here.`,
             message.chat.id,
         );
         return;
@@ -1822,18 +1824,25 @@ async function handleTelegramUpdate(update) {
 
 async function acquireTelegramPollingLock() {
     if (!replitDbPool || !replitDbReady) {
-        console.warn('⚠️ Replit Database is not ready; Telegram polling will run without a cross-instance lock.');
-        return true;
-    }
-    const client = await replitDbPool.connect();
-    const result = await client.query('SELECT pg_try_advisory_lock(48273119) AS acquired');
-    if (!result.rows[0]?.acquired) {
-        client.release();
-        console.warn('⏸️ Telegram polling is already active in another app instance; this instance will stay idle.');
+        telegramPollingLastError = 'Telegram polling is waiting for Replit Database (DATABASE_URL) to provide the Autoscale singleton lock.';
+        console.warn(`⚠️ ${telegramPollingLastError}`);
         return false;
     }
-    telegramPollerLockClient = client;
-    return true;
+    const client = await replitDbPool.connect();
+    try {
+        const result = await client.query('SELECT pg_try_advisory_lock(48273119) AS acquired');
+        if (!result.rows[0]?.acquired) {
+            client.release();
+            telegramPollingLastError = '';
+            console.warn('⏸️ Telegram polling is already active in another app instance; this instance will stay idle.');
+            return false;
+        }
+        telegramPollerLockClient = client;
+        return true;
+    } catch (err) {
+        client.release();
+        throw err;
+    }
 }
 
 async function pollTelegramUpdates() {
@@ -1914,8 +1923,8 @@ function ensureTelegramBot() {
             telegramApi('setMyCommands', {
                 commands: [
                     { command: 'start', description: 'Connect this group and show help' },
-                { command: 'connect', description: 'Connect this group for override approvals' },
-                { command: 'groupid', description: 'Show this group ID and setup steps' },
+                    { command: 'connect', description: 'Connect this group for override approvals' },
+                    { command: 'groupid', description: 'Show this group ID and setup steps' },
                     { command: 'help', description: 'Show attendance bot commands' },
                     { command: 'today', description: 'Show today’s attendance counts' },
                     { command: 'summary', description: 'Show today’s attendance counts' },
@@ -2852,6 +2861,12 @@ app.post('/api/settings/telegram/connect-code', requireAuth, requirePermission('
     if (!SettingsModel) return res.status(503).json({ status: 'error', message: 'Settings require MongoDB to be connected.' });
     const orgCtx = getActiveOrgContext(req);
     if (!orgCtx?.orgId) return res.status(400).json({ status: 'error', message: 'Select an organisation first.' });
+    if (!replitDbPool || !replitDbReady) {
+        return res.status(503).json({
+            status: 'error',
+            message: 'Telegram polling is waiting for Replit Database so Autoscale can elect one poller. Connect the database, then generate the group code again.',
+        });
+    }
     if (!TELEGRAM_BOT_TOKEN) {
         return res.status(503).json({ status: 'error', message: 'TELEGRAM_BOT_TOKEN is missing from Replit Secrets for this app environment.' });
     }
@@ -2859,6 +2874,13 @@ app.post('/api/settings/telegram/connect-code', requireAuth, requirePermission('
         const bot = await telegramApi('getMe');
         telegramBotId = bot.id || telegramBotId;
         telegramBotUsername = bot.username || telegramBotUsername;
+        const webhook = await telegramApi('getWebhookInfo');
+        if (webhook?.url) {
+            return res.status(409).json({
+                status: 'error',
+                message: 'Telegram has a webhook configured. Use “Switch bot to app polling” in settings first, then generate a group code.',
+            });
+        }
     } catch (err) {
         return res.status(502).json({ status: 'error', message: `Telegram connection failed: ${safeTelegramError(err)}` });
     }
@@ -2880,7 +2902,7 @@ app.post('/api/settings/telegram/connect-code', requireAuth, requirePermission('
     });
     return res.json({
         status: 'success',
-        command: `/connect ${code}`,
+        command: `/connect${telegramBotUsername ? `@${telegramBotUsername}` : ''} ${code}`,
         expiresAt,
         botUsername: telegramBotUsername || null,
     });
@@ -2889,6 +2911,12 @@ app.post('/api/settings/telegram/connect-code', requireAuth, requirePermission('
 app.post('/api/settings/telegram/use-polling', requireAuth, requirePermission('modify_settings'), async (req, res) => {
     if (!TELEGRAM_BOT_TOKEN) {
         return res.status(503).json({ status: 'error', message: 'TELEGRAM_BOT_TOKEN is missing from Replit Secrets for this app environment.' });
+    }
+    if (!replitDbPool || !replitDbReady) {
+        return res.status(503).json({
+            status: 'error',
+            message: 'The webhook was not changed. Replit Database must connect first so the Autoscale app can run exactly one Telegram poller.',
+        });
     }
     try {
         await telegramApi('deleteWebhook', { drop_pending_updates: false });
@@ -2900,7 +2928,7 @@ app.post('/api/settings/telegram/use-polling', requireAuth, requirePermission('m
         }
         return res.json({
             status: 'success',
-            message: 'Webhook removed and pending updates preserved. Send /connect in your group, then refresh discovered groups.',
+            message: 'Webhook removed and pending updates preserved. Generate a group code in settings, send the displayed command in your group, then refresh the group list.',
         });
     } catch (err) {
         return res.status(502).json({ status: 'error', message: `Could not switch to app polling: ${safeTelegramError(err)}` });
@@ -2923,7 +2951,7 @@ app.post('/api/settings/telegram/select-group', requireAuth, requirePermission('
         ? telegramDiscoveredGroupCache.get(cacheKey)
         : await telegramDiscoveredGroupCollection.findOne({ orgId: String(orgCtx.orgId), environment, chatId: groupId });
     if (!discovered) {
-        return res.status(404).json({ status: 'error', message: 'This group has not been discovered yet. Add the bot to the group and send /connect, then refresh the list.' });
+        return res.status(404).json({ status: 'error', message: 'This group has not been discovered yet. Generate a code in settings, send the displayed command in the group, then refresh the list.' });
     }
 
     let chat;

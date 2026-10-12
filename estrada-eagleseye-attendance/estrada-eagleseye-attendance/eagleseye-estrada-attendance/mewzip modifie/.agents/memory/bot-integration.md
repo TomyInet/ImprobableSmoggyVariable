@@ -13,7 +13,7 @@ Replit PostgreSQL is also used as a cross-instance advisory lock for Telegram lo
 
 **Why:** More than one running app instance polling the same Telegram token produces Telegram's 409 `getUpdates` conflict and makes the bot appear offline.
 
-**How to apply:** Acquire the singleton lock before starting Telegram polling, and keep the lock on a checked-out database connection for the lifetime of the poller.
+**How to apply:** Acquire the singleton lock before starting Telegram polling, and keep it on a checked-out database connection for the poller's lifetime. The lock governs `getUpdates` only: every Autoscale replica must still be able to send Telegram API messages. If Replit Database is unavailable, do not start an unlocked poller; retry and surface the polling status.
 
 The attendance service must normalize the CommonJS import shape of `node-fetch`, because the installed v3 package exposes the callable fetch function as its `default` export.
 
