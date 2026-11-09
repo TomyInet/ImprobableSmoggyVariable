@@ -29,8 +29,9 @@
         #login-error { color:#ef4444; font-size:.88rem; margin-top:10px; display:none; font-weight:600; }
         .view-panel { display:none; text-align:left; }
         .view-panel.active { display:block; }
+        .scanner-card.settings-mode { max-width:1100px; }
         .settings-grid { display:grid; grid-template-columns:180px 1fr; gap:16px; }
-        .settings-menu { display:flex; flex-direction:column; gap:4px; }
+        .settings-menu { display:flex; flex-direction:column; gap:4px; position:sticky; top:12px; max-height:calc(100vh - 24px); overflow-y:auto; align-self:start; }
         .settings-menu button { background:#111; border:1px solid #2e2e2e; color:#888; border-radius:8px; padding:9px 10px; text-align:left; cursor:pointer; }
         .settings-menu button.active, .settings-menu button:hover { color:#fff; border-color:#666; }
         .settings-card { background:#111; border:1px solid #2e2e2e; border-radius:12px; padding:16px; }
@@ -43,7 +44,7 @@
         .setting-help { display:block; color:#777; font-size:.72rem; line-height:1.35; margin-top:4px; }
         .setting-checkbox { display:flex!important; align-items:center; gap:7px; color:#ddd!important; font-weight:600; margin:0 0 13px!important; }
         .setting-checkbox input { flex:0 0 auto; margin:0!important; }
-        @media (max-width:620px) { .settings-grid { grid-template-columns:1fr; } .settings-menu { display:grid; grid-template-columns:repeat(2,1fr); } }
+        @media (max-width:620px) { .settings-grid { grid-template-columns:1fr; } .settings-menu { position:static; display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); max-height:220px; overflow-y:auto; } }
         #reader { width:100%; border-radius:12px; overflow:hidden; border:none!important; background:#000; }
         #reader video, #enroll-video { transform:none!important; }
         #camera-controls { display:flex; align-items:center; justify-content:center; gap:8px; margin-top:8px; }
@@ -1036,6 +1037,7 @@
     }
 
     function switchView(viewId) {
+        document.querySelector('.scanner-card').classList.toggle('settings-mode', viewId === 'settings-view');
         document.querySelectorAll('.view-panel').forEach(p => p.classList.remove('active'));
         document.getElementById(viewId).classList.add('active');
         ['tab-scan','tab-att','tab-gen','tab-ids','tab-settings'].forEach(id => {
@@ -1132,6 +1134,14 @@
                 </div>`);
             loadTelegramSetup();
         }
+        fields.insertAdjacentHTML('beforeend', `
+            <details style="margin-top:18px;border-top:1px solid #2e2e2e;padding-top:12px;">
+                <summary style="cursor:pointer;color:#bbb;font-size:.82rem;font-weight:600;">Advanced: edit the complete ${escHtml(SETTINGS_LABELS[selectedSettingsCategory])} settings</summary>
+                <p style="color:#777;font-size:.75rem;line-height:1.4;">Edit every stored value in this category as JSON. When changed, this object takes precedence over the fields above.</p>
+                <textarea data-settings-json spellcheck="false" aria-label="Complete category settings as JSON">${escHtml(JSON.stringify(values, null, 2))}</textarea>
+            </details>`);
+        const categoryJson = fields.querySelector('[data-settings-json]');
+        categoryJson.dataset.initial = categoryJson.value;
     }
 
     async function loadTelegramSetup() {
@@ -1254,7 +1264,8 @@
 
     async function saveSettings() {
         try {
-            const next = { ...(settingsState[selectedSettingsCategory] || {}) };
+            let next = { ...(settingsState[selectedSettingsCategory] || {}) };
+            const categoryJson = document.querySelector('#settings-fields [data-settings-json]');
             document.querySelectorAll('#settings-fields [data-setting]').forEach((input) => {
                 const key = input.dataset.setting;
                 const type = input.dataset.settingType;
@@ -1275,6 +1286,13 @@
                     next[key] = input.value;
                 }
             });
+            if (categoryJson && categoryJson.value !== categoryJson.dataset.initial) {
+                try { next = JSON.parse(categoryJson.value); }
+                catch (_) { throw new Error('Invalid JSON in the full category settings.'); }
+                if (!next || typeof next !== 'object' || Array.isArray(next)) {
+                    throw new Error('Full category settings must be a JSON object.');
+                }
+            }
             const res = await fetch('/api/settings', { method:'PATCH', headers:authHeaders({ 'Content-Type':'application/json' }), body:JSON.stringify({ [selectedSettingsCategory]: next }) });
             const data = await res.json();
             if (!res.ok || data.status !== 'success') throw new Error(data.message);
@@ -2291,15 +2309,47 @@
     }
 
     async function sendWithTelegramOverrideApproval(sendRequest, button) {
-        let response = await sendRequest(null);
-        let data = await response.json();
+        const telegramWindow = window.open('about:blank', '_blank');
+        let response, data;
+        try {
+            response = await sendRequest(null);
+            data = await response.json();
+        } catch (err) {
+            telegramWindow?.close();
+            throw err;
+        }
         if (response.status !== 202 || data.status !== 'pending_authorization') {
+            telegramWindow?.close();
             return { response, data };
         }
 
+        const telegramUrl = /^(https:\/\/t\.me\/|tg:\/\/openmessage\?)/i.test(data.telegramUrl || '')
+            ? data.telegramUrl
+            : '';
+        if (telegramWindow && telegramUrl) {
+            try {
+                telegramWindow.opener = null;
+                telegramWindow.location.replace(telegramUrl);
+            } catch (_) {
+                telegramWindow.close();
+            }
+        } else {
+            telegramWindow?.close();
+        }
         if (button) button.textContent = 'Waiting for Telegram...';
         showToast('Authorization requested in the Telegram admin group. Waiting for a Yes/No vote.');
         const modal = button?.closest('.modal-overlay');
+        let telegramLink = null;
+        if (telegramUrl && modal) {
+            telegramLink = document.createElement('a');
+            telegramLink.href = telegramUrl;
+            telegramLink.target = '_blank';
+            telegramLink.rel = 'noopener noreferrer';
+            telegramLink.className = 'btn btn-sm btn-dark';
+            telegramLink.style.marginTop = '10px';
+            telegramLink.textContent = 'Telegram did not open? Open the approval request';
+            modal.querySelector('.modal')?.appendChild(telegramLink);
+        }
         const closeControls = [...(modal?.querySelectorAll('.btn-cancel, .modal-close') || [])];
         const previousDisabledStates = closeControls.map(control => control.disabled);
         closeControls.forEach(control => { control.disabled = true; });
@@ -2338,6 +2388,7 @@
             throw new Error('No Telegram decision arrived before the request expired.');
         } finally {
             closeControls.forEach((control, index) => { control.disabled = previousDisabledStates[index]; });
+            telegramLink?.remove();
         }
     }
 

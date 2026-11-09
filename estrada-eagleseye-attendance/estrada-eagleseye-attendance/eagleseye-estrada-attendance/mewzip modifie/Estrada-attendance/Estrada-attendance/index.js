@@ -1292,7 +1292,12 @@ async function createTelegramOverrideApproval({
         throw approvalError(`Could not send the Telegram authorization request: ${err.message}`);
     }
 
-    return { requestId, expiresAt };
+    const telegramUrl = group.username
+        ? `https://t.me/${encodeURIComponent(group.username)}/${sent.message_id}`
+        : String(groupId).startsWith('-100')
+            ? `https://t.me/c/${String(groupId).slice(4)}/${sent.message_id}`
+            : `tg://openmessage?chat_id=${encodeURIComponent(groupId)}&message_id=${encodeURIComponent(sent.message_id)}`;
+    return { requestId, expiresAt, telegramUrl };
 }
 
 async function beginOrResumeTelegramOverride(req, orgCtx, actionType, payloadHash, summary, reason) {
@@ -1354,6 +1359,7 @@ function respondWithTelegramAuthorization(res, authorization) {
             status: 'pending_authorization',
             requestId: authorization.requestId,
             expiresAt: authorization.expiresAt,
+            telegramUrl: authorization.telegramUrl,
             message: 'Waiting for an administrator to approve this override in Telegram.',
         });
     }
