@@ -635,6 +635,31 @@
     let settingsState = {}, selectedSettingsCategory = 'general';
     const SETTINGS_CATEGORIES = ['general','organisation','attendance','qr','section36','facialRecognition','discordBot','telegramBot','discordWebhook','notifications','googleSheets','students','administratorsPermissions','commands','reports','logs','security','backups','advanced'];
     const SETTINGS_LABELS = { general:'General', organisation:'Organisation', attendance:'Attendance', qr:'QR Code', section36:'QR Check-In/Check-Out & Overrides', facialRecognition:'Facial Recognition', discordBot:'Discord Bot', telegramBot:'Telegram Bot', discordWebhook:'Discord Webhook', notifications:'Notifications', googleSheets:'Google Sheets', students:'Students', administratorsPermissions:'Administrators & Permissions', commands:'Commands', reports:'Reports', logs:'Logs', security:'Security', backups:'Backups', advanced:'Advanced' };
+    const SETTINGS_CATEGORY_GUIDANCE = {
+        organisation: 'Create and edit organisation records, spreadsheet IDs, and per-organisation sheet assignments here.',
+        qr: 'QR check-in/check-out behavior is controlled in QR Check-In/Check-Out & Overrides.',
+        facialRecognition: 'Face enrollment and student ID verification are managed in the ID Cards area.',
+        googleSheets: 'Spreadsheet IDs and attendance sheet names are configured per organisation.',
+        students: 'Student rosters are read from the selected organisation’s Google Sheets. ID and profile tools are in the ID Cards area.',
+        administratorsPermissions: 'Manage administrator accounts and permissions in the panel below.',
+        commands: 'Bot commands are built in. Configure each bot’s connection in its category; Telegram group approvals are configured below.',
+        reports: 'Attendance reports are available in the Attendance area. Daily bot summaries are controlled by Notifications.',
+        logs: 'Use the application log filters below to find and review events.',
+        backups: 'Backup and restore controls are not currently available in this app.',
+        general: 'Settings are scoped to the selected organisation and environment.',
+        advanced: 'Advanced settings are shown as JSON so stored options remain visible across app versions.',
+    };
+    const SETTINGS_CATEGORY_ACTIONS = {
+        organisation: ['Add organisation', "openOrgModal()"],
+        qr: ['Open QR check-in/out settings', "selectSettingsCategory('section36')"],
+        facialRecognition: ['Open ID Cards', "switchView('ids-view')"],
+        googleSheets: ['Manage organisation sheets', "openOrgModal()"],
+        students: ['Open ID Cards', "switchView('ids-view')"],
+        administratorsPermissions: ['Open administrator list', "document.getElementById('admin-list').scrollIntoView({behavior:'smooth'})"],
+        commands: ['Discord bot', "selectSettingsCategory('discordBot')", 'Telegram bot', "selectSettingsCategory('telegramBot')"],
+        reports: ['Open attendance', "switchView('attendance-view')"],
+        logs: ['Open application logs', 'openLogViewer()'],
+    };
     const SETTINGS_FIELD_DEFINITIONS = {
         general: [
             { key:'verboseLogging', label:'Verbose logging', type:'boolean', help:'Record extra diagnostic details for troubleshooting.' },
@@ -678,29 +703,11 @@
         facialRecognition: [
             { key:'verboseLogging', label:'Verbose logging', type:'boolean' },
         ],
-        discordBot: [
-            { key:'enabled', label:'Enable Discord bot', type:'boolean' },
-            { key:'token', label:'Bot token', type:'secret', help:'Leave unchanged to keep the saved token.' },
-            { key:'guildId', label:'Server ID', type:'text' },
-            { key:'channelIds', label:'Channel IDs', type:'csv', help:'Separate multiple IDs with commas.' },
-            { key:'adminRoleIds', label:'Administrator role IDs', type:'csv', help:'Separate multiple IDs with commas.' },
-            { key:'commandPermissions', label:'Command permissions', type:'json' },
-            { key:'notificationSettings', label:'Notification settings', type:'json' },
-            { key:'messageFormat', label:'Message format', type:'textarea' },
-            { key:'botStatus', label:'Bot status text', type:'text' },
-            { key:'connectionSettings', label:'Connection settings', type:'json' },
-            { key:'verboseLogging', label:'Verbose logging', type:'boolean' },
-        ],
+        discordBot: [],
         telegramBot: [
-            { key:'enabled', label:'Enable Telegram bot', type:'boolean' },
-            { key:'chatId', label:'Notification target chat ID (optional)', type:'text', help:'Override approvals use the Administrator group ID and automatic discovery below.' },
+            { key:'chatId', label:'Override group ID fallback (optional)', type:'text', help:'Used only when no Administrator group is selected below. Notification chats are configured with TELEGRAM_CHAT_ID in Replit Secrets.' },
             { key:'adminUserIds', label:'Additional Telegram approver IDs (optional)', type:'csv', help:'Separate IDs with commas. Leave blank to allow only administrators of the selected group; group-member IDs are discovered automatically.' },
             { key:'adminGroupId', label:'Administrator group ID (auto-filled)', type:'text', readOnly:true, help:'Connect a discovered Telegram group below. Groups/supergroups are supported; broadcast channels are not.' },
-            { key:'commandPermissions', label:'Command permissions', type:'json' },
-            { key:'notificationSettings', label:'Notification settings', type:'json' },
-            { key:'messageFormat', label:'Message format', type:'textarea' },
-            { key:'connectionSettings', label:'Connection settings', type:'json' },
-            { key:'verboseLogging', label:'Verbose logging', type:'boolean' },
         ],
         discordWebhook: [
             { key:'enabled', label:'Enable Discord webhook', type:'boolean' },
@@ -1098,7 +1105,11 @@
         const values = settingsState[selectedSettingsCategory] || {};
         const definitions = SETTINGS_FIELD_DEFINITIONS[selectedSettingsCategory] || [];
         const knownKeys = new Set(definitions.map((definition) => definition.key));
-        const hiddenKeys = selectedSettingsCategory === 'telegramBot' ? new Set(['token']) : new Set();
+        const hiddenKeys = selectedSettingsCategory === 'discordBot'
+            ? new Set(['enabled', 'token', 'guildId', 'channelIds', 'adminRoleIds', 'commandPermissions', 'notificationSettings', 'messageFormat', 'botStatus', 'connectionSettings', 'verboseLogging'])
+            : selectedSettingsCategory === 'telegramBot'
+                ? new Set(['enabled', 'token', 'commandPermissions', 'notificationSettings', 'messageFormat', 'connectionSettings', 'verboseLogging'])
+                : new Set();
         const extraDefinitions = Object.entries(values)
             .filter(([key]) => !knownKeys.has(key) && !hiddenKeys.has(key))
             .map(([key, value]) => ({
@@ -1109,9 +1120,18 @@
             }));
         const rendered = definitions.map((definition) => renderSettingField(definition, values[definition.key]));
         rendered.push(...extraDefinitions.map((definition) => renderSettingField(definition, definition.value)));
-        fields.innerHTML = rendered.length
+        const guidance = SETTINGS_CATEGORY_GUIDANCE[selectedSettingsCategory]
+            ? `<p style="color:#9ca3af;font-size:.84rem;line-height:1.5;margin:0 0 14px;">${escHtml(SETTINGS_CATEGORY_GUIDANCE[selectedSettingsCategory])}</p>`
+            : '';
+        const actions = SETTINGS_CATEGORY_ACTIONS[selectedSettingsCategory];
+        const actionMarkup = actions
+            ? `<div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:14px;">${Array.from({ length: actions.length / 2 }, (_, index) => `<button class="btn btn-sm btn-dark" type="button" onclick="${actions[index * 2 + 1]}">${escHtml(actions[index * 2])}</button>`).join('')}</div>`
+            : '';
+        fields.innerHTML = guidance + actionMarkup + (rendered.length
             ? rendered.join('')
-            : '<p style="color:#777;">No editable options are available in this category.</p>';
+            : selectedSettingsCategory === 'discordBot'
+                ? '<p style="color:#777;">Discord credentials and channel routing are configured with Replit Secrets below.</p>'
+                : '<p style="color:#777;">This category is managed through the linked app area above.</p>');
         if (selectedSettingsCategory === 'telegramBot') {
             fields.insertAdjacentHTML('beforeend', `
                 <div class="telegram-setup-panel" style="margin-top:18px;padding:14px;border:1px solid #334155;border-radius:10px;background:#0f172a;">
@@ -1121,6 +1141,9 @@
                         The bot token is read from Replit Secrets as <code>TELEGRAM_BOT_TOKEN</code>; do not paste it here or in chat.
                     </p>
                     <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+                        <button class="btn btn-sm btn-dark" type="button" onclick="runTelegramIntegrationAction('status')">Check connection</button>
+                        <button class="btn btn-sm btn-dark" type="button" onclick="runTelegramIntegrationAction('reconnect')">Reconnect polling</button>
+                        <button class="btn btn-sm btn-dark" type="button" onclick="runTelegramIntegrationAction('disconnect')">Pause polling</button>
                         <button class="btn btn-sm btn-dark" type="button" onclick="loadTelegramSetup()">Check bot and refresh groups</button>
                         <button class="btn btn-sm btn-dark" type="button" onclick="generateTelegramConnectCode()">Generate group code</button>
                         <button class="btn btn-sm btn-dark" id="telegram-use-polling" type="button" style="display:none;" onclick="enableTelegramPolling()">Switch bot to app polling</button>
@@ -1134,14 +1157,39 @@
                 </div>`);
             loadTelegramSetup();
         }
-        fields.insertAdjacentHTML('beforeend', `
+        if (selectedSettingsCategory === 'discordBot') {
+            fields.insertAdjacentHTML('beforeend', `
+                <div class="telegram-setup-panel" style="margin-top:18px;padding:14px;border:1px solid #334155;border-radius:10px;background:#0f172a;">
+                    <h4 style="margin:0 0 8px;">Discord bot connection</h4>
+                    <p style="margin:0 0 10px;color:#cbd5e1;font-size:.86rem;">
+                        Set <code>DISCORD_BOT_TOKEN</code> in Replit Secrets. Configure <code>DISCORD_CHANNEL_ID</code> or <code>DISCORD_GUILD_NAME</code> there as well. The bot needs permission to view and send messages in its target channel. Secrets are never shown here.
+                    </p>
+                    <div style="display:flex;gap:8px;flex-wrap:wrap;">
+                        <button class="btn btn-sm btn-dark" type="button" onclick="runDiscordIntegrationAction('status')">Check connection</button>
+                        <button class="btn btn-sm btn-dark" type="button" onclick="runDiscordIntegrationAction('test')">Send test message</button>
+                        <button class="btn btn-sm btn-dark" type="button" onclick="runDiscordIntegrationAction('reconnect')">Reconnect bot</button>
+                    </div>
+                    <div id="discord-setup-status" role="status" aria-live="polite" style="margin-top:10px;color:#cbd5e1;font-size:.84rem;">Checking Discord…</div>
+                </div>`);
+            runDiscordIntegrationAction('status');
+        }
+        if (selectedSettingsCategory === 'discordWebhook') {
+            fields.insertAdjacentHTML('beforeend', `
+                <div style="margin-top:14px;padding:14px;border:1px solid #334155;border-radius:10px;background:#0f172a;">
+                    <h4 style="margin:0 0 8px;">Test Discord webhook</h4>
+                    <p style="margin:0 0 10px;color:#cbd5e1;font-size:.86rem;">Save the webhook URL above before sending a test message.</p>
+                    <button class="btn btn-sm btn-dark" type="button" onclick="runIntegrationAction('webhook','test','discord-webhook-status')">Send test message</button>
+                    <div id="discord-webhook-status" role="status" aria-live="polite" style="margin-top:10px;color:#cbd5e1;font-size:.84rem;"></div>
+                </div>`);
+        }
+        if (selectedSettingsCategory !== 'discordBot') fields.insertAdjacentHTML('beforeend', `
             <details style="margin-top:18px;border-top:1px solid #2e2e2e;padding-top:12px;">
                 <summary style="cursor:pointer;color:#bbb;font-size:.82rem;font-weight:600;">Advanced: edit the complete ${escHtml(SETTINGS_LABELS[selectedSettingsCategory])} settings</summary>
                 <p style="color:#777;font-size:.75rem;line-height:1.4;">Edit every stored value in this category as JSON. When changed, this object takes precedence over the fields above.</p>
                 <textarea data-settings-json spellcheck="false" aria-label="Complete category settings as JSON">${escHtml(JSON.stringify(values, null, 2))}</textarea>
             </details>`);
         const categoryJson = fields.querySelector('[data-settings-json]');
-        categoryJson.dataset.initial = categoryJson.value;
+        if (categoryJson) categoryJson.dataset.initial = categoryJson.value;
     }
 
     async function loadTelegramSetup() {
@@ -1170,6 +1218,9 @@
             if (!bot.tokenConfigured) messages.push('Bot token is missing from Replit Secrets for this environment.');
             else if (!bot.connected) messages.push(`Telegram connection failed: ${bot.error || 'Unknown error.'}`);
             else messages.push(`Bot connected${bot.username ? ` as @${bot.username}` : ''}.`);
+            messages.push(bot.polling ? 'Long polling is active.' : 'Long polling is not active.');
+            if (!bot.databaseReady) messages.push('Replit Database is not connected; the Autoscale polling lock is unavailable.');
+            else if (!bot.pollerLockHeld && bot.polling) messages.push('This instance does not report holding the poller lock.');
             if (bot.webhookConfigured) messages.push('A Telegram webhook is also configured; this app uses long polling, so remove the old webhook before group discovery can work.');
             if (bot.pollingError) messages.push(`Polling issue: ${bot.pollingError}`);
             if (groups.length) messages.push(`${groups.length} group${groups.length === 1 ? '' : 's'} discovered. Select one and choose “Use selected group”.`);
@@ -1178,6 +1229,46 @@
         } catch (err) {
             status.textContent = err.message || 'Could not check Telegram.';
         }
+    }
+
+    async function runIntegrationAction(service, action, statusId) {
+        const status = document.getElementById(statusId);
+        const progressMessage = action === 'test' ? 'Sending test…'
+            : action === 'reconnect' ? 'Reconnecting…'
+                : action === 'disconnect' ? 'Pausing…' : 'Checking connection…';
+        if (status) status.textContent = progressMessage;
+        try {
+            const res = await fetch(`/api/integrations/${service}/${action}`, {
+                method: 'POST',
+                headers: authHeaders({ 'Content-Type': 'application/json' }),
+                body: JSON.stringify({}),
+            });
+            const data = await res.json();
+            if (!res.ok || data.status !== 'success') throw new Error(data.message || `${service} ${action} failed.`);
+            if (status) status.textContent = [data.message, data.target].filter(Boolean).join(' ');
+            return data;
+        } catch (err) {
+            if (status) status.textContent = err.message || `${service} ${action} failed.`;
+            throw err;
+        }
+    }
+
+    async function runDiscordIntegrationAction(action) {
+        try {
+            await runIntegrationAction('discord', action, 'discord-setup-status');
+        } catch (_) {}
+    }
+
+    async function runTelegramIntegrationAction(action) {
+        const status = document.getElementById('telegram-setup-status');
+        if (action === 'disconnect' && !confirm('Pause Telegram long polling on this app instance? Outbound notifications remain enabled.')) return;
+        try {
+            const data = await runIntegrationAction('telegram', action, 'telegram-setup-status');
+            if (status && action !== 'test' && action !== 'status') {
+                status.textContent = data.message;
+                await loadTelegramSetup();
+            }
+        } catch (_) {}
     }
 
     async function generateTelegramConnectCode() {
@@ -1264,6 +1355,13 @@
 
     async function saveSettings() {
         try {
+            const securitySettings = settingsState.security || {};
+            let confirmedProductionChange = false;
+            if (currentEnvironment === 'production'
+                && securitySettings.requireConfirmationForProductionModifications) {
+                if (!confirm('You are changing production settings. Save these changes?')) return;
+                confirmedProductionChange = true;
+            }
             let next = { ...(settingsState[selectedSettingsCategory] || {}) };
             const categoryJson = document.querySelector('#settings-fields [data-settings-json]');
             document.querySelectorAll('#settings-fields [data-setting]').forEach((input) => {
@@ -1293,7 +1391,9 @@
                     throw new Error('Full category settings must be a JSON object.');
                 }
             }
-            const res = await fetch('/api/settings', { method:'PATCH', headers:authHeaders({ 'Content-Type':'application/json' }), body:JSON.stringify({ [selectedSettingsCategory]: next }) });
+            const requestHeaders = { 'Content-Type':'application/json' };
+            if (confirmedProductionChange) requestHeaders['X-Confirm-Production-Change'] = 'true';
+            const res = await fetch('/api/settings', { method:'PATCH', headers:authHeaders(requestHeaders), body:JSON.stringify({ [selectedSettingsCategory]: next }) });
             const data = await res.json();
             if (!res.ok || data.status !== 'success') throw new Error(data.message);
             settingsState[selectedSettingsCategory] = data.settings[selectedSettingsCategory] || next;

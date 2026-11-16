@@ -913,7 +913,9 @@ let discordBotClient = null;
 let discordBotReadyPromise = null;
 let telegramBotReadyPromise = null;
 let telegramPolling = false;
+let telegramPollingPaused = false;
 let telegramPollingPromise = null;
+let telegramPollingAbortController = null;
 let telegramPollerRetryTimer = null;
 let telegramUpdateOffset = 0;
 let telegramChatId = TELEGRAM_CHAT_ID || null;
@@ -940,6 +942,16 @@ function ensureDiscordBot() {
     // Slash commands only need the Guilds intent; this avoids Discord's
     // privileged Message Content intent.
     discordBotClient = new Client({ intents: [GatewayIntentBits.Guilds] });
+    const client = discordBotClient;
+    let readyTimeout;
+    const readyPromise = new Promise((resolve, reject) => {
+        client.once('clientReady', () => {
+            clearTimeout(readyTimeout);
+            resolve();
+        });
+        readyTimeout = setTimeout(() => reject(new Error('Timed out waiting for Discord to become ready.')), 20000);
+        readyTimeout.unref?.();
+    });
     discordBotClient.once('clientReady', async () => {
         console.log(`✅ Discord bot connected as ${discordBotClient.user.tag}`);
         if (discordBotClient.guilds.cache.size === 0) {
@@ -960,6 +972,7 @@ function ensureDiscordBot() {
             .then((channel) => console.log(`✅ Discord command and notification target ready: ${channel.guild.name} / #${channel.name}`))
             .catch((err) => logDiscordFailure('discord-server-setup', err));
     });
+    discordBotClient.on('error', (err) => logDiscordFailure('discord-client', err));
     discordBotClient.on('interactionCreate', async (interaction) => {
         if (!interaction.isChatInputCommand() || interaction.commandName !== 'absent') return;
         try {
@@ -974,10 +987,23 @@ function ensureDiscordBot() {
             else await interaction.reply({ content: message, ephemeral: true });
         }
     });
-    discordBotReadyPromise = discordBotClient.login(DISCORD_BOT_TOKEN)
+    discordBotReadyPromise = Promise.all([
+        client.login(DISCORD_BOT_TOKEN),
+        readyPromise,
+    ])
         .then(() => true)
         .catch(async (err) => {
             await logDiscordFailure('bot-login', err);
+            clearTimeout(readyTimeout);
+            if (discordBotClient === client) {
+                discordBotClient = null;
+                try {
+                    await client.destroy();
+                } catch (cleanupError) {
+                    await logDiscordFailure('discord-client-cleanup', cleanupError);
+                }
+            }
+            discordBotReadyPromise = null;
             return false;
         });
     return discordBotReadyPromise;
@@ -1018,21 +1044,26 @@ async function registerDiscordCommands() {
 async function getDiscordChannel() {
     if (!discordBotClient) return null;
     let channel = null;
+    const normalizeGuildName = (value) => String(value || '')
+        .toLowerCase()
+        .replace(/[’'`]/g, '')
+        .replace(/[^a-z0-9]+/g, '');
     if (DISCORD_CHANNEL_ID) {
         channel = await discordBotClient.channels.fetch(DISCORD_CHANNEL_ID);
     } else {
-        const normalizeGuildName = (value) => String(value || '')
-            .toLowerCase()
-            .replace(/[’'`]/g, '')
-            .replace(/[^a-z0-9]+/g, '');
         const expectedName = normalizeGuildName(DISCORD_GUILD_NAME);
         const guild = discordBotClient.guilds.cache.find((item) => normalizeGuildName(item.name) === expectedName);
         if (!guild) throw new Error(`Discord bot is not a member of "${DISCORD_GUILD_NAME}". Invite it to that server before sending attendance notifications.`);
         const channels = await guild.channels.fetch();
         channel = channels.find((item) => item && item.isTextBased() && item.viewable && item.permissionsFor(discordBotClient.user)?.has('SendMessages'));
     }
-    if (!channel || !channel.isTextBased()) throw new Error('Configured Discord channel is unavailable or not text-based.');
-    if (channel.guild && channel.guild.name !== DISCORD_GUILD_NAME) {
+    if (!channel || !channel.isTextBased() || !channel.guild) {
+        throw new Error('Configured Discord channel is unavailable or is not a server text channel.');
+    }
+    if (!channel.permissionsFor(discordBotClient.user)?.has('SendMessages')) {
+        throw new Error('The Discord bot does not have permission to send messages in the configured channel.');
+    }
+    if (!DISCORD_CHANNEL_ID && normalizeGuildName(channel.guild.name) !== normalizeGuildName(DISCORD_GUILD_NAME)) {
         throw new Error(`Configured Discord channel is not in "${DISCORD_GUILD_NAME}".`);
     }
     return channel;
@@ -1056,6 +1087,60 @@ async function sendDiscordBotMessage({ embed, fileBuffer = null, fileName = null
     }
 }
 
+async function sendDiscordWebhookFallback({
+    embed,
+    fileBuffer = null,
+    fileName = null,
+    orgId,
+    environment = 'production',
+    notificationType = 'attendance',
+    context = 'notification',
+} = {}) {
+    if (!orgId || !SettingsModel) return false;
+    const settings = await getOrganizationSettings(orgId, environment);
+    const notificationSettings = settings.notifications || DEFAULT_SETTINGS.notifications;
+    const webhook = settings.discordWebhook || {};
+    if (notificationSettings.webhookFallback === false || webhook.enabled !== true || !webhook.url) return false;
+    if (!/^https:\/\/discord(?:app)?\.com\/api\/webhooks\//i.test(webhook.url)) {
+        await logDiscordFailure(`discord-webhook-fallback-${context}`, new Error('Configured Discord webhook URL is invalid.'));
+        return false;
+    }
+    if (webhook.notificationTypes?.[notificationType] === false) return false;
+
+    const retryCount = Math.min(5, Math.max(0, Number(webhook.retryCount) || 0));
+    const retryDelay = Math.min(10000, Math.max(0, Number(webhook.retryDelay) || 0));
+    let lastError = null;
+    for (let attempt = 0; attempt <= retryCount; attempt += 1) {
+        try {
+            const payload = {
+                embeds: [embed],
+                allowed_mentions: { parse: [] },
+            };
+            const options = { method: 'POST' };
+            if (fileBuffer) {
+                const form = new FormData();
+                form.append('payload_json', JSON.stringify(payload));
+                form.append('files[0]', fileBuffer, { filename: fileName || 'attendance-attachment' });
+                options.body = form;
+                options.headers = form.getHeaders();
+            } else {
+                options.headers = { 'Content-Type': 'application/json' };
+                options.body = JSON.stringify(payload);
+            }
+            const response = await fetch(webhook.url, options);
+            if (!response.ok) throw new Error(`Discord webhook returned HTTP ${response.status}.`);
+            return true;
+        } catch (err) {
+            lastError = err;
+            if (attempt < retryCount && retryDelay) {
+                await new Promise((resolve) => setTimeout(resolve, retryDelay));
+            }
+        }
+    }
+    await logDiscordFailure(`discord-webhook-fallback-${context}`, lastError || new Error('Discord webhook delivery failed.'));
+    return false;
+}
+
 function telegramApiUrl(method) {
     return `https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/${method}`;
 }
@@ -1065,11 +1150,12 @@ function safeTelegramError(err) {
     return TELEGRAM_BOT_TOKEN ? message.split(TELEGRAM_BOT_TOKEN).join('[redacted]') : message;
 }
 
-async function telegramApi(method, params = {}) {
+async function telegramApi(method, params = {}, requestOptions = {}) {
     const response = await fetch(telegramApiUrl(method), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(params),
+        ...requestOptions,
     });
     const data = await response.json().catch(() => ({}));
     if (!response.ok || !data.ok) {
@@ -1853,18 +1939,21 @@ async function acquireTelegramPollingLock() {
 
 async function pollTelegramUpdates() {
     while (telegramPolling) {
+        const abortController = new AbortController();
+        telegramPollingAbortController = abortController;
         try {
             const updates = await telegramApi('getUpdates', {
                 offset: telegramUpdateOffset,
                 timeout: 25,
                 allowed_updates: ['message', 'callback_query'],
-            });
+            }, { signal: abortController.signal });
             telegramPollingLastError = '';
             for (const update of updates) {
                 telegramUpdateOffset = update.update_id + 1;
                 await handleTelegramUpdate(update);
             }
         } catch (err) {
+            if (!telegramPolling) break;
             telegramPollingLastError = safeTelegramError(err);
             if (/409|conflict|terminated by other getUpdates/i.test(err.message || '')) {
                 console.error('⚠️ Telegram polling conflict: another process is using this bot token. Retrying in 15 seconds.');
@@ -1874,15 +1963,17 @@ async function pollTelegramUpdates() {
                 await logDiscordFailure('telegram-polling', err);
                 await new Promise((resolve) => setTimeout(resolve, 3000));
             }
+        } finally {
+            if (telegramPollingAbortController === abortController) telegramPollingAbortController = null;
         }
     }
 }
 
 function scheduleTelegramPollerRetry() {
-    if (telegramPollerRetryTimer) return;
+    if (telegramPollerRetryTimer || telegramPollingPaused) return;
     telegramPollerRetryTimer = setTimeout(async () => {
         telegramPollerRetryTimer = null;
-        if (telegramPolling || !TELEGRAM_BOT_TOKEN) return;
+        if (telegramPolling || telegramPollingPaused || !TELEGRAM_BOT_TOKEN) return;
         try {
             const acquired = await acquireTelegramPollingLock();
             if (acquired) {
@@ -1900,6 +1991,27 @@ function scheduleTelegramPollerRetry() {
     telegramPollerRetryTimer.unref?.();
 }
 
+async function stopTelegramPolling({ pause = true } = {}) {
+    telegramPollingPaused = pause;
+    telegramPolling = false;
+    telegramPollingAbortController?.abort();
+    if (telegramPollerRetryTimer) {
+        clearTimeout(telegramPollerRetryTimer);
+        telegramPollerRetryTimer = null;
+    }
+    if (telegramPollingPromise) await telegramPollingPromise;
+    telegramPollingPromise = null;
+    if (telegramPollerLockClient) {
+        const client = telegramPollerLockClient;
+        telegramPollerLockClient = null;
+        try {
+            await client.query('SELECT pg_advisory_unlock(48273119)');
+        } finally {
+            client.release();
+        }
+    }
+}
+
 function ensureTelegramBot() {
     if (telegramBotReadyPromise) return telegramBotReadyPromise;
     if (!TELEGRAM_BOT_TOKEN) {
@@ -1911,6 +2023,7 @@ function ensureTelegramBot() {
         .then(async (bot) => {
             telegramBotUsername = bot.username || '';
             telegramBotId = bot.id || null;
+            if (telegramPollingPaused) return true;
             let acquired = false;
             try {
                 acquired = await acquireTelegramPollingLock();
@@ -2011,12 +2124,37 @@ async function computeAttendanceSummary(spreadsheetId) {
     return { present: presentStat, late: counts.L, excused: counts.E, absent: counts.X, unmarked, total, percentage };
 }
 
-async function sendAttendanceSummaryEmbed(spreadsheetId, orgName) {
+async function getAttendanceNotificationSettings(orgId, environment) {
+    if (!orgId) return {
+        attendance: deepCloneSettings(DEFAULT_SETTINGS.attendance),
+        notifications: deepCloneSettings(DEFAULT_SETTINGS.notifications),
+    };
+    const settings = await getOrganizationSettings(orgId, environment || 'production');
+    return {
+        attendance: settings.attendance || deepCloneSettings(DEFAULT_SETTINGS.attendance),
+        notifications: settings.notifications || deepCloneSettings(DEFAULT_SETTINGS.notifications),
+    };
+}
+
+function isAttendanceNotificationEnabled(settings, mark) {
+    if (settings.attendance === false) return false;
+    if (mark === 'L' && settings.late === false) return false;
+    if (mark === 'X' && settings.absent === false) return false;
+    if (mark === 'E' && settings.excused === false) return false;
+    return true;
+}
+
+async function sendAttendanceSummaryEmbed(spreadsheetId, orgName, orgId = null, environment = 'production', notificationSettings = null) {
     try {
+        const deliverySettings = notificationSettings || await getAttendanceNotificationSettings(orgId, environment);
+        const notifications = deliverySettings.notifications;
+        if (deliverySettings.attendance.notificationTiming !== 'immediate') return;
+        const shouldSendDiscord = notifications.discord !== false && notifications.attendance !== false;
+        const shouldSendTelegram = notifications.telegram !== false && notifications.attendance !== false;
+        if (!shouldSendDiscord && !shouldSendTelegram) return;
         const s = await computeAttendanceSummary(spreadsheetId);
-        await sendDiscordBotMessage({
-            context: 'attendance-summary',
-            embed: {
+        if (shouldSendDiscord) {
+            const embed = {
                 title: '📊 Current Attendance Summary',
                 color: DEFAULT_EMBED_COLOR,
                 fields: [
@@ -2030,9 +2168,20 @@ async function sendAttendanceSummaryEmbed(spreadsheetId, orgName) {
                     ...(orgName ? [{ name: 'Organization', value: orgName, inline: false }] : []),
                 ],
                 timestamp: new Date().toISOString(),
-            },
-        });
-        await sendTelegramAttendanceSummary(spreadsheetId, orgName);
+            };
+            const sent = await sendDiscordBotMessage({
+                context: 'attendance-summary',
+                embed,
+            });
+            if (!sent) await sendDiscordWebhookFallback({
+                embed,
+                orgId,
+                environment,
+                notificationType: 'summary',
+                context: 'attendance-summary',
+            });
+        }
+        if (shouldSendTelegram) await sendTelegramAttendanceSummary(spreadsheetId, orgName);
     } catch (err) {
         await logDiscordFailure('attendance-summary (compute)', err);
     }
@@ -2041,8 +2190,17 @@ async function sendAttendanceSummaryEmbed(spreadsheetId, orgName) {
 // Builds one latest-status report per student. It intentionally reads the
 // current attendance history rather than the scan log, so an Absent → Late
 // override replaces the old status and never appears twice in this report.
-async function sendDailyAttendanceSummary({ spreadsheetId, orgName, orgId = null } = {}) {
+async function sendDailyAttendanceSummary({ spreadsheetId, orgName, orgId = null, environment = 'production' } = {}) {
     try {
+        const deliverySettings = await getAttendanceNotificationSettings(orgId, environment);
+        const notifications = deliverySettings.notifications;
+        if (deliverySettings.attendance.notificationTiming === 'disabled'
+            || (notifications.dailySummaries !== true
+                && notifications.automaticReports !== true
+                && deliverySettings.attendance.notificationTiming !== 'daily')) return;
+        const shouldSendDiscord = notifications.discord !== false && notifications.attendance !== false;
+        const shouldSendTelegram = notifications.telegram !== false && notifications.attendance !== false;
+        if (!shouldSendDiscord && !shouldSendTelegram) return;
         const reconciled = await reconcileAttendanceForOrg(spreadsheetId || PRIMARY_SPREADSHEET_ID, orgId);
         if (!reconciled.sheetAvailable) throw new Error('Google Sheets is unavailable; daily attendance summary was not generated.');
         const rosterMap = new Map(reconciled.students.map((student) => [student.studentName.toLowerCase(), student]));
@@ -2077,6 +2235,9 @@ async function sendDailyAttendanceSummary({ spreadsheetId, orgName, orgId = null
         }
         const groups = { L: [], X: [], E: [] };
         for (const row of latestById.values()) groups[row.mark].push(row);
+        if (notifications.late === false) groups.L.length = 0;
+        if (notifications.absent === false) groups.X.length = 0;
+        if (notifications.excused === false) groups.E.length = 0;
         const formatRows = (rows, namesOnly = false) => rows.length
             ? rows.sort((a, b) => a.name.localeCompare(b.name)).map((r) => namesOnly
                 ? `**${r.name}**`
@@ -2098,23 +2259,35 @@ async function sendDailyAttendanceSummary({ spreadsheetId, orgName, orgId = null
             ...splitField('Absent (X)', groups.X),
             ...splitField('Excused (E)', groups.E),
         ];
-        await sendDiscordBotMessage({
-            context: 'daily-attendance-summary',
-            embed: {
+        if (shouldSendDiscord) {
+            const embed = {
                 title: `📋 Daily Attendance Summary — ${today}`,
                 description: 'Latest final attendance status as of this report. Each student appears once.',
                 color: 0x6366f1,
                 fields,
                 ...(orgName ? { footer: { text: `Organization: ${orgName}` } } : {}),
                 timestamp: new Date().toISOString(),
-            },
-        });
-        await sendTelegramBotMessage([
-            `<b>📋 Daily Attendance Summary — ${escapeTelegramHtml(today)}</b>`,
-            orgName ? `<b>Organization:</b> ${escapeTelegramHtml(orgName)}` : '',
-            'Latest final attendance status as of this report. Each student appears once.',
-            ...fields.map((field) => `\n<b>${escapeTelegramHtml(field.name)}:</b>\n${escapeTelegramHtml(field.value)}`),
-        ].filter(Boolean).join('\n'));
+            };
+            const sent = await sendDiscordBotMessage({
+                context: 'daily-attendance-summary',
+                embed,
+            });
+            if (!sent) await sendDiscordWebhookFallback({
+                embed,
+                orgId,
+                environment,
+                notificationType: 'dailySummary',
+                context: 'daily-attendance-summary',
+            });
+        }
+        if (shouldSendTelegram) {
+            await sendTelegramBotMessage([
+                `<b>📋 Daily Attendance Summary — ${escapeTelegramHtml(today)}</b>`,
+                orgName ? `<b>Organization:</b> ${escapeTelegramHtml(orgName)}` : '',
+                'Latest final attendance status as of this report. Each student appears once.',
+                ...fields.map((field) => `\n<b>${escapeTelegramHtml(field.name)}:</b>\n${escapeTelegramHtml(field.value)}`),
+            ].filter(Boolean).join('\n'));
+        }
     } catch (err) {
         await logDiscordFailure('daily-attendance-summary (compute)', err);
     }
@@ -2122,13 +2295,21 @@ async function sendDailyAttendanceSummary({ spreadsheetId, orgName, orgId = null
 
 // Debounced and fire-and-forget so an attendance write never waits on Discord.
 // A later override/late scan refreshes the report with the current final status.
-function queueDailyAttendanceSummary({ spreadsheetId, orgName, orgId = null } = {}) {
+function queueDailyAttendanceSummary({ spreadsheetId, orgName, orgId = null, environment = 'production' } = {}) {
     const key = spreadsheetId || orgId || 'default';
     const previous = dailySummaryTimers.get(key);
     if (previous) clearTimeout(previous);
-    const timer = setTimeout(() => {
+    const timer = setTimeout(async () => {
         dailySummaryTimers.delete(key);
-        sendDailyAttendanceSummary({ spreadsheetId, orgName, orgId }).catch(() => {});
+        try {
+            const deliverySettings = await getAttendanceNotificationSettings(orgId, environment);
+            if (deliverySettings.attendance.notificationTiming === 'daily'
+                || (deliverySettings.notifications.dailySummaries !== true
+                    && deliverySettings.notifications.automaticReports !== true)) return;
+            await sendDailyAttendanceSummary({ spreadsheetId, orgName, orgId, environment });
+        } catch (err) {
+            await logDiscordFailure('daily-attendance-summary (settings)', err);
+        }
     }, 1500);
     dailySummaryTimers.set(key, timer);
 }
@@ -2139,6 +2320,7 @@ function queueDailyAttendanceSummary({ spreadsheetId, orgName, orgId = null } = 
 async function sendDiscordEvent({
     title = 'Attendance Update', mark, studentName, studentId, scanTime, attendanceStatus,
     extraFields = [], spreadsheetId = null, orgName = null,
+    orgId = null, environment = 'production',
     fileBuffer = null, fileName = null, fileNote = null,
 }) {
     const color = STATUS_COLORS[mark] !== undefined ? STATUS_COLORS[mark] : DEFAULT_EMBED_COLOR;
@@ -2150,20 +2332,43 @@ async function sendDiscordEvent({
         ...extraFields,
     ];
     if (fileNote) fields.push({ name: 'Attachment', value: fileNote, inline: false });
-    await sendDiscordBotMessage({
-        context: 'attendance-event',
-        fileBuffer,
-        fileName,
-        embed: { title, color, fields, timestamp: new Date().toISOString() },
-    });
-    await sendTelegramEvent({ title, mark, studentName, studentId, scanTime, attendanceStatus, extraFields, fileBuffer, fileName, fileNote });
-    await sendAttendanceSummaryEmbed(spreadsheetId, orgName);
+    const deliverySettings = await getAttendanceNotificationSettings(orgId, environment);
+    const notifications = deliverySettings.notifications;
+    if (deliverySettings.attendance.notificationTiming === 'immediate'
+        && isAttendanceNotificationEnabled(notifications, mark)) {
+        if (notifications.discord !== false) {
+            const embed = { title, color, fields, timestamp: new Date().toISOString() };
+            const sent = await sendDiscordBotMessage({
+                context: 'attendance-event',
+                fileBuffer,
+                fileName,
+                embed,
+            });
+            if (!sent) {
+                const notificationType = mark === 'L' ? 'late' : mark === 'X' ? 'absent' : mark === 'E' ? 'excused' : 'attendance';
+                await sendDiscordWebhookFallback({
+                    embed,
+                    fileBuffer,
+                    fileName,
+                    orgId,
+                    environment,
+                    notificationType,
+                    context: 'attendance-event',
+                });
+            }
+        }
+        if (notifications.telegram !== false) {
+            await sendTelegramEvent({ title, mark, studentName, studentId, scanTime, attendanceStatus, extraFields, fileBuffer, fileName, fileNote });
+        }
+    }
+    await sendAttendanceSummaryEmbed(spreadsheetId, orgName, orgId, environment, deliverySettings);
 }
 
 // Fire-and-forget wrapper keeps attendance writes independent of Discord rate
 // limits or temporary bot/channel outages.
-async function sendDiscordNotification({ studentName, studentId, scanTime, attendanceStatus, mark, spreadsheetId, orgName, extraFields, fileBuffer, fileName, fileNote, title }) {
-    sendDiscordEvent({ title, mark, studentName, studentId, scanTime, attendanceStatus, extraFields, spreadsheetId, orgName, fileBuffer, fileName, fileNote }).catch(() => {});
+async function sendDiscordNotification({ studentName, studentId, scanTime, attendanceStatus, mark, spreadsheetId, orgName, orgId, environment, extraFields, fileBuffer, fileName, fileNote, title }) {
+    return sendDiscordEvent({ title, mark, studentName, studentId, scanTime, attendanceStatus, extraFields, spreadsheetId, orgName, orgId, environment, fileBuffer, fileName, fileNote })
+        .catch((err) => logDiscordFailure('attendance-notification-settings', err));
 }
 
 function columnNumberToLetter(number) {
@@ -2833,6 +3038,9 @@ app.get('/api/settings/telegram/discovery', requireAuth, requirePermission('modi
             username: null,
             error: null,
             webhookConfigured: false,
+            polling: telegramPolling,
+            pollerLockHeld: Boolean(telegramPollerLockClient),
+            databaseReady: replitDbReady,
             pollingError: telegramPollingLastError || null,
         },
         selectedGroupId: String(config.adminGroupId || ''),
@@ -2928,6 +3136,7 @@ app.post('/api/settings/telegram/use-polling', requireAuth, requirePermission('m
         await telegramApi('deleteWebhook', { drop_pending_updates: false });
         telegramPollingLastError = '';
         if (!telegramPolling) {
+            telegramPollingPaused = false;
             telegramBotReadyPromise = null;
             telegramPollingPromise = null;
             await ensureTelegramBot();
@@ -3009,8 +3218,13 @@ app.patch('/api/settings', requireAuth, requirePermission('modify_settings'), as
     const environment = activeEnvironment(req);
     const previous = await getOrganizationSettings(orgCtx.orgId, environment);
     const incoming = req.body && typeof req.body === 'object' ? req.body : {};
-    if (environment === 'production' && previous.security?.productionLock && !hasPermission(req, 'modify_settings')) {
-        return res.status(403).json({ status: 'error', message: 'Production is locked.' });
+    if (environment === 'production' && previous.security?.productionLock && req.admin?.role !== 'Owner / Super Admin') {
+        return res.status(403).json({ status: 'error', message: 'Production settings are locked. Ask the Owner / Super Admin to unlock or update them.' });
+    }
+    if (environment === 'production'
+        && previous.security?.requireConfirmationForProductionModifications
+        && req.headers['x-confirm-production-change'] !== 'true') {
+        return res.status(428).json({ status: 'error', message: 'Confirm the production settings change before saving.' });
     }
     const next = deepMergeSettings(previous, incoming);
     if (Object.prototype.hasOwnProperty.call(incoming, 'attendance')) {
@@ -3068,10 +3282,10 @@ app.post('/api/system/restart', requireAuth, async (req, res) => {
         }, 10000);
         forceExitTimer.unref();
 
-        telegramPolling = false;
-        if (telegramPollerLockClient) {
-            try { telegramPollerLockClient.release(); } catch (_) {}
-            telegramPollerLockClient = null;
+        try {
+            await stopTelegramPolling({ pause: false });
+        } catch (err) {
+            await logDiscordFailure('telegram-polling-shutdown', err);
         }
 
         const shutdownTasks = [
@@ -3236,7 +3450,8 @@ const INTEGRATION_PERMISSIONS = {
 app.post('/api/integrations/:service/:action', requireAuth, async (req, res) => {
     const { service, action } = req.params;
     const permission = INTEGRATION_PERMISSIONS[service];
-    if (!permission || !['test', 'reconnect', 'disconnect'].includes(action)) {
+    if (!permission || !['status', 'test', 'reconnect', 'disconnect'].includes(action)
+        || (action === 'status' && service === 'webhook')) {
         return res.status(404).json({ status: 'error', message: 'Unsupported integration action.' });
     }
     if (!hasPermission(req, permission)) {
@@ -3244,34 +3459,102 @@ app.post('/api/integrations/:service/:action', requireAuth, async (req, res) => 
     }
     try {
         if (service === 'discord') {
-            if (action === 'disconnect' && discordBotClient) {
-                await discordBotClient.destroy();
+            if (action === 'disconnect') {
+                if (discordBotClient) await discordBotClient.destroy();
                 discordBotClient = null;
                 discordBotReadyPromise = null;
                 return res.json({ status: 'success', service, action, connected: false });
             }
-            if (action === 'reconnect' && discordBotClient) {
-                await discordBotClient.destroy();
+            if (action === 'reconnect') {
+                if (discordBotClient) await discordBotClient.destroy();
                 discordBotClient = null;
                 discordBotReadyPromise = null;
             }
             const connected = await ensureDiscordBot();
-            return res.json({ status: connected ? 'success' : 'error', service, action, connected, message: connected ? 'Discord bot connected.' : 'Discord bot connection failed.' });
+            if (!connected || !discordBotClient?.isReady()) {
+                const message = DISCORD_BOT_TOKEN
+                    ? 'Discord could not connect. Check the Replit Secret DISCORD_BOT_TOKEN and the application logs.'
+                    : 'Set DISCORD_BOT_TOKEN in Replit Secrets, then restart or reconnect the app.';
+                return res.status(502).json({ status: 'error', service, action, connected: false, message });
+            }
+            if (action === 'test') {
+                const channel = await getDiscordChannel();
+                await channel.send({
+                    content: 'Estrada Attendance Discord connection test.',
+                    allowedMentions: { parse: [] },
+                });
+                return res.json({
+                    status: 'success',
+                    service,
+                    action,
+                    connected: true,
+                    target: `${channel.guild?.name || 'Discord'} / #${channel.name || channel.id}`,
+                    message: 'Discord connection test sent successfully.',
+                });
+            }
+            const channel = await getDiscordChannel();
+            return res.json({
+                status: 'success',
+                service,
+                action,
+                connected: true,
+                target: `${channel.guild?.name || 'Discord'} / #${channel.name || channel.id}`,
+                message: action === 'status'
+                    ? 'Discord bot connected and the notification channel is ready.'
+                    : 'Discord bot reconnected and the notification channel is ready.',
+            });
         }
         if (service === 'telegram') {
             if (action === 'disconnect') {
-                telegramPolling = false;
-                telegramPollingPromise = null;
+                await stopTelegramPolling();
                 telegramBotReadyPromise = null;
-                return res.json({ status: 'success', service, action, connected: false });
+                return res.json({
+                    status: 'success',
+                    service,
+                    action,
+                    connected: false,
+                    polling: false,
+                    message: 'Telegram polling paused. Outbound Telegram notifications remain available.',
+                });
             }
             if (action === 'reconnect') {
-                telegramPolling = false;
-                telegramPollingPromise = null;
+                await stopTelegramPolling({ pause: false });
                 telegramBotReadyPromise = null;
             }
+            if (action === 'test' || action === 'status') {
+                if (!TELEGRAM_BOT_TOKEN) {
+                    return res.status(502).json({
+                        status: 'error',
+                        service,
+                        action,
+                        connected: false,
+                        message: 'Set TELEGRAM_BOT_TOKEN in Replit Secrets, then restart or reconnect the app.',
+                    });
+                }
+                const bot = await telegramApi('getMe');
+                return res.json({
+                    status: 'success',
+                    service,
+                    action,
+                    connected: true,
+                    polling: telegramPolling,
+                    pollingError: telegramPollingLastError || null,
+                    username: bot.username || null,
+                    message: `Telegram API connection succeeded${bot.username ? ` as @${bot.username}` : ''}.${telegramPolling ? ' Polling is active.' : ' Polling is not active yet.'}`,
+                });
+            }
             const connected = await ensureTelegramBot();
-            return res.json({ status: connected ? 'success' : 'error', service, action, connected, message: connected ? 'Telegram bot connected.' : 'Telegram bot connection failed.' });
+            return res.json({
+                status: connected ? 'success' : 'error',
+                service,
+                action,
+                connected,
+                polling: telegramPolling,
+                pollingError: telegramPollingLastError || null,
+                message: connected
+                    ? (telegramPolling ? 'Telegram bot connected and polling is active.' : 'Telegram bot connected; polling is waiting for the Replit Database singleton lock.')
+                    : 'Telegram bot connection failed. Check TELEGRAM_BOT_TOKEN and the application logs.',
+            });
         }
         const orgCtx = getActiveOrgContext(req);
         const settingsDoc = await SettingsModel?.findOne({ orgId: orgCtx.orgId }).lean();
@@ -4184,11 +4467,13 @@ app.post('/api/scan', requireAuth, requirePermission('modify_attendance'), async
                     { name: 'Attendance Method', value: scanMethod, inline: true },
                 ],
                 spreadsheetId: sheetEntry.spreadsheetId, orgName: orgCtx.orgName,
+                orgId: orgCtx.orgId, environment: orgCtx.environment,
             }).catch(() => {});
             queueDailyAttendanceSummary({
                 spreadsheetId: sheetEntry.spreadsheetId,
                 orgName: orgCtx.orgName,
                 orgId: orgCtx.orgId,
+                environment: orgCtx.environment,
             });
 
             return res.json({
@@ -4217,6 +4502,8 @@ app.post('/api/scan', requireAuth, requirePermission('modify_attendance'), async
                         ],
                         spreadsheetId: sheetEntry.spreadsheetId,
                         orgName: orgCtx.orgName,
+                        orgId: orgCtx.orgId,
+                        environment: orgCtx.environment,
                     }).catch(() => {});
                     return res.json({
                         status: 'checked_out',
@@ -4281,6 +4568,7 @@ app.post('/api/scan', requireAuth, requirePermission('modify_attendance'), async
                 { name: 'Attendance Method', value: scanMethod, inline: true },
             ],
             spreadsheetId: sheetEntry.spreadsheetId, orgName: orgCtx.orgName,
+            orgId: orgCtx.orgId, environment: orgCtx.environment,
         }).catch(() => {
             // Fire-and-forget; errors already logged.
         });
@@ -4288,6 +4576,7 @@ app.post('/api/scan', requireAuth, requirePermission('modify_attendance'), async
             spreadsheetId: sheetEntry.spreadsheetId,
             orgName: orgCtx.orgName,
             orgId: orgCtx.orgId,
+            environment: orgCtx.environment,
         });
 
         return res.json({
@@ -4551,6 +4840,7 @@ app.post('/api/attendance/override', requireAuth, requirePermission('modify_atte
                 { name: 'Attendance Method', value: overrideMethod, inline: true },
             ],
             spreadsheetId: sheetEntry.spreadsheetId, orgName: orgCtx.orgName,
+            orgId: orgCtx.orgId, environment: orgCtx.environment,
             fileBuffer: req.file ? req.file.buffer : null,
             fileName: req.file ? req.file.originalname : null,
             fileNote: req.file ? `📎 ${req.file.originalname}` : null,
@@ -4559,6 +4849,7 @@ app.post('/api/attendance/override', requireAuth, requirePermission('modify_atte
             spreadsheetId: sheetEntry.spreadsheetId,
             orgName: orgCtx.orgName,
             orgId: orgCtx.orgId,
+            environment: orgCtx.environment,
         });
 
         const responseBody = { status: 'success', name: sheetEntry.studentName, mark: mark === REMOVE_STATUS_MARK ? null : mark, oldMark, sheetSyncStatus };
@@ -4763,6 +5054,7 @@ app.post('/api/attendance/bulk-override', requireAuth, requirePermission('modify
                     { name: 'Attendance Method', value: bulkMethod, inline: true },
                 ],
                 spreadsheetId: sheetEntry.spreadsheetId, orgName: orgCtx.orgName,
+                orgId: orgCtx.orgId, environment: orgCtx.environment,
                 fileBuffer: req.file ? req.file.buffer : null,
                 fileName: req.file ? req.file.originalname : null,
                 fileNote: req.file ? `📎 ${req.file.originalname}` : null,
@@ -4774,6 +5066,7 @@ app.post('/api/attendance/bulk-override', requireAuth, requirePermission('modify
         spreadsheetId: orgCtx.spreadsheetId,
         orgName: orgCtx.orgName,
         orgId: orgCtx.orgId,
+        environment: orgCtx.environment,
     });
     const responseBody = { status: 'success', results };
     await completeTelegramOverrideRequest(approvalRequestId, 'completed', responseBody);
@@ -5125,6 +5418,7 @@ async function markAbsencesAtCutoff(currentTime = null) {
                         attendanceStatus: 'Absent (Auto-marked due to attendance cutoff)',
                         extraFields: [{ name: 'Administrator', value: 'Automatic System', inline: true }],
                         spreadsheetId: target.spreadsheetId, orgName,
+                        orgId, environment: 'production',
                     }).catch(() => {});
                 } catch (err) {
                     console.error(`Failed to mark ${student.studentName} as absent:`, err.message);
@@ -5132,7 +5426,7 @@ async function markAbsencesAtCutoff(currentTime = null) {
             }
 
             console.log(`✅ Automatically marked ${studentsToMarkAbsent.length} students absent at 7:31 AM cutoff for ${orgName || target.spreadsheetId}`);
-            sendDailyAttendanceSummary({ spreadsheetId: target.spreadsheetId, orgName, orgId })
+            sendDailyAttendanceSummary({ spreadsheetId: target.spreadsheetId, orgName, orgId, environment: 'production' })
                 .catch((err) => console.error('Daily attendance summary failed:', err.message));
         } catch (err) {
             console.error(`Automatic absence marking failed for ${target.spreadsheetId}:`, err.message);

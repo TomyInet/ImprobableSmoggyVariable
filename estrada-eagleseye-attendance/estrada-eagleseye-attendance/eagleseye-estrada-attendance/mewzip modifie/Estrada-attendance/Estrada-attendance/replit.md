@@ -25,6 +25,14 @@ A QR code-based student attendance tracker using Node.js, MongoDB Atlas, and Goo
 | `JWT_SECRET` | optional | JWT signing secret |
 | `ADMIN_USERS` | optional | Comma-separated admin last names (default: `cruz,lorzano,comia`) |
 | `PORT` | optional | HTTP port (default: `8080`) |
+| `DATABASE_URL` | required on Replit Autoscale | Replit PostgreSQL connection string used to elect one Telegram long-polling instance (`Database_URL` is also accepted). |
+| `TELEGRAM_BOT_TOKEN` | optional | Telegram BotFather token. Required for Telegram polling and notifications. |
+| `TELEGRAM_CHAT_ID` | optional | Default Telegram notification chat ID. |
+| `DISCORD_BOT_TOKEN` | optional | Discord bot token. Required for Discord bot notifications and commands. |
+| `DISCORD_CHANNEL_ID` | optional | Discord text-channel ID for bot notifications. |
+| `DISCORD_GUILD_NAME` | optional | Target server name when `DISCORD_CHANNEL_ID` is not set. |
+
+Set these values in Replit Secrets for both the development app and the published deployment. The Settings > Discord Bot and Settings > Telegram Bot panels can check/reconnect the integrations; never paste bot tokens into organization settings or chat.
 
 ## Files
 - `index.js` — Main Express server + all API routes
