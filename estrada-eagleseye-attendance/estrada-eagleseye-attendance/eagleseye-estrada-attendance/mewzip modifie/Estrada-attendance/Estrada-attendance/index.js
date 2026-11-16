@@ -50,7 +50,7 @@ const APP_RESTART_EXIT_CODE = 75;
 let appRestartRequested = false;
 
 const MONGODB_URI = process.env.MONGODB_URI;
-const REPLIT_DATABASE_URL = process.env.DATABASE_URL;
+const REPLIT_DATABASE_URL = process.env.DATABASE_URL || process.env.Database_URL;
 const DB_NAME = process.env.DB_NAME || 'attendance_system';
 const JWT_SECRET = process.env.JWT_SECRET || 'replace_this_secret_in_production';
 const DB_ENABLED = !!MONGODB_URI && !MONGODB_URI.includes('YOUR_PASSWORD') && !MONGODB_URI.includes('YOUR_NEW_SECURE_PASSWORD');
