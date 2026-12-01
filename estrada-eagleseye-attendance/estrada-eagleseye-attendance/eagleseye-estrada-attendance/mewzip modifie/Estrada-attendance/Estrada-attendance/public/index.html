@@ -1144,6 +1144,7 @@
                         <button class="btn btn-sm btn-dark" type="button" onclick="runTelegramIntegrationAction('status')">Check connection</button>
                         <button class="btn btn-sm btn-dark" type="button" onclick="runTelegramIntegrationAction('reconnect')">Reconnect polling</button>
                         <button class="btn btn-sm btn-dark" type="button" onclick="runTelegramIntegrationAction('disconnect')">Pause polling</button>
+                        <button class="btn btn-sm btn-dark" type="button" onclick="retryTelegramDatabase()">Retry database connection</button>
                         <button class="btn btn-sm btn-dark" type="button" onclick="loadTelegramSetup()">Check bot and refresh groups</button>
                         <button class="btn btn-sm btn-dark" type="button" onclick="generateTelegramConnectCode()">Generate group code</button>
                         <button class="btn btn-sm btn-dark" id="telegram-use-polling" type="button" style="display:none;" onclick="enableTelegramPolling()">Switch bot to app polling</button>
@@ -1219,7 +1220,11 @@
             else if (!bot.connected) messages.push(`Telegram connection failed: ${bot.error || 'Unknown error.'}`);
             else messages.push(`Bot connected${bot.username ? ` as @${bot.username}` : ''}.`);
             messages.push(bot.polling ? 'Long polling is active.' : 'Long polling is not active.');
-            if (!bot.databaseReady) messages.push('Replit Database is not connected; the Autoscale polling lock is unavailable.');
+            if (!bot.databaseReady) {
+                messages.push(bot.databaseUrlConfigured
+                    ? `Replit Database connection failed: ${bot.databaseError || 'No connection details reported.'}`
+                    : 'DATABASE_URL is missing from the published app environment. Add the Replit PostgreSQL URL to the published app Secrets, then restart the deployment.');
+            }
             else if (!bot.pollerLockHeld && bot.polling) messages.push('This instance does not report holding the poller lock.');
             if (bot.webhookConfigured) messages.push('A Telegram webhook is also configured; this app uses long polling, so remove the old webhook before group discovery can work.');
             if (bot.pollingError) messages.push(`Polling issue: ${bot.pollingError}`);
@@ -1269,6 +1274,24 @@
                 await loadTelegramSetup();
             }
         } catch (_) {}
+    }
+
+    async function retryTelegramDatabase() {
+        const status = document.getElementById('telegram-setup-status');
+        if (status) status.textContent = 'Checking the Replit Database connection…';
+        try {
+            const res = await fetch('/api/settings/telegram/retry-database', {
+                method: 'POST',
+                headers: authHeaders({ 'Content-Type': 'application/json' }),
+                body: JSON.stringify({}),
+            });
+            const data = await res.json();
+            if (!res.ok || data.status !== 'success') throw new Error(data.message || 'Replit Database connection failed.');
+            if (status) status.textContent = data.message;
+            await loadTelegramSetup();
+        } catch (err) {
+            if (status) status.textContent = err.message || 'Replit Database connection failed.';
+        }
     }
 
     async function generateTelegramConnectCode() {

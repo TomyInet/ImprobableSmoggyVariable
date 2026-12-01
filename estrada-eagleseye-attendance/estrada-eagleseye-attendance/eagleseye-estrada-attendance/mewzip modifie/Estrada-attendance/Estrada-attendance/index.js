@@ -50,13 +50,19 @@ const APP_RESTART_EXIT_CODE = 75;
 let appRestartRequested = false;
 
 const MONGODB_URI = process.env.MONGODB_URI;
-const REPLIT_DATABASE_URL = process.env.DATABASE_URL || process.env.Database_URL;
+const REPLIT_DATABASE_URL = process.env.DATABASE_URL
+    || process.env.Database_URL
+    || process.env.REPLIT_DATABASE_URL
+    || process.env.REPLIT_DB_URL;
 const DB_NAME = process.env.DB_NAME || 'attendance_system';
 const JWT_SECRET = process.env.JWT_SECRET || 'replace_this_secret_in_production';
 const DB_ENABLED = !!MONGODB_URI && !MONGODB_URI.includes('YOUR_PASSWORD') && !MONGODB_URI.includes('YOUR_NEW_SECURE_PASSWORD');
 let dbReady = false;
 let replitDbPool = null;
 let replitDbReady = false;
+let replitDbLastError = '';
+let replitDbConnectPromise = null;
+let replitDbRetryTimer = null;
 let telegramPollerLockClient = null;
 
 if (!DB_ENABLED) {
@@ -618,26 +624,77 @@ async function connectDb() {
     dbReady = true;
 }
 
-async function connectReplitDb() {
-    if (!REPLIT_DATABASE_URL) {
-        console.warn('⚠️ Replit Database is unavailable because DATABASE_URL is not configured.');
-        replitDbReady = false;
-        return;
-    }
+function describeReplitDbError(err) {
+    const message = String(err?.message || err || 'PostgreSQL connection failed.')
+        .replace(REPLIT_DATABASE_URL || '\0', '[redacted database URL]')
+        .replace(/postgres(?:ql)?:\/\/\S+/gi, '[redacted database URL]')
+        .replace(/\b(password|pass|pwd)=\S+/gi, '$1=[redacted]');
+    return message.slice(0, 300);
+}
 
-    replitDbPool = new Pool({
-        connectionString: REPLIT_DATABASE_URL,
-        max: 3,
-        connectionTimeoutMillis: 10000,
-        idleTimeoutMillis: 30000,
-    });
-    replitDbPool.on('error', (err) => {
-        replitDbReady = false;
-        console.error('Replit Database pool error:', err.message);
-    });
-    await replitDbPool.query('SELECT 1');
-    replitDbReady = true;
-    console.log('✅ Replit Database connected');
+function scheduleReplitDbRetry() {
+    if (replitDbRetryTimer || !REPLIT_DATABASE_URL) return;
+    replitDbRetryTimer = setTimeout(async () => {
+        replitDbRetryTimer = null;
+        if (replitDbReady || !REPLIT_DATABASE_URL) return;
+        try {
+            await connectReplitDb();
+        } catch (err) {
+            console.warn('Replit Database reconnect failed:', describeReplitDbError(err));
+        }
+    }, 15000);
+    replitDbRetryTimer.unref?.();
+}
+
+async function connectReplitDb() {
+    if (replitDbConnectPromise) return replitDbConnectPromise;
+    replitDbConnectPromise = (async () => {
+        if (!REPLIT_DATABASE_URL) {
+            replitDbReady = false;
+            replitDbLastError = 'DATABASE_URL is missing from this app deployment’s environment.';
+            console.warn(`⚠️ Replit Database is unavailable: ${replitDbLastError}`);
+            return false;
+        }
+
+        if (!replitDbPool) {
+            replitDbPool = new Pool({
+                connectionString: REPLIT_DATABASE_URL,
+                max: 3,
+                connectionTimeoutMillis: 10000,
+                idleTimeoutMillis: 30000,
+                keepAlive: true,
+            });
+            replitDbPool.on('error', (err) => {
+                replitDbReady = false;
+                replitDbLastError = describeReplitDbError(err);
+                console.error('Replit Database pool error:', replitDbLastError);
+                scheduleReplitDbRetry();
+            });
+        }
+
+        try {
+            await replitDbPool.query('SELECT 1');
+            replitDbReady = true;
+            replitDbLastError = '';
+            if (replitDbRetryTimer) {
+                clearTimeout(replitDbRetryTimer);
+                replitDbRetryTimer = null;
+            }
+            console.log('✅ Replit Database connected');
+            return true;
+        } catch (err) {
+            replitDbReady = false;
+            replitDbLastError = describeReplitDbError(err);
+            scheduleReplitDbRetry();
+            throw err;
+        }
+    })();
+
+    try {
+        return await replitDbConnectPromise;
+    } finally {
+        replitDbConnectPromise = null;
+    }
 }
 
 // Returns individual Manila time components safely via Intl API (no double-conversion bug)
@@ -3041,6 +3098,8 @@ app.get('/api/settings/telegram/discovery', requireAuth, requirePermission('modi
             polling: telegramPolling,
             pollerLockHeld: Boolean(telegramPollerLockClient),
             databaseReady: replitDbReady,
+            databaseUrlConfigured: Boolean(REPLIT_DATABASE_URL),
+            databaseError: replitDbLastError || null,
             pollingError: telegramPollingLastError || null,
         },
         selectedGroupId: String(config.adminGroupId || ''),
@@ -3069,6 +3128,49 @@ app.get('/api/settings/telegram/discovery', requireAuth, requirePermission('modi
     }
 
     return res.json(result);
+});
+
+app.post('/api/settings/telegram/retry-database', requireAuth, requirePermission('modify_settings'), async (req, res) => {
+    if (!REPLIT_DATABASE_URL) {
+        replitDbLastError = 'DATABASE_URL is missing from this app deployment’s environment. Add it to the published app Secrets and restart the deployment.';
+        return res.status(503).json({
+            status: 'error',
+            databaseReady: false,
+            message: replitDbLastError,
+        });
+    }
+
+    try {
+        const databaseReady = await connectReplitDb();
+        if (!databaseReady) {
+            return res.status(503).json({
+                status: 'error',
+                databaseReady: false,
+                message: replitDbLastError || 'Replit Database connection is unavailable.',
+            });
+        }
+
+        if (!telegramPolling && !telegramPollingPaused && TELEGRAM_BOT_TOKEN) {
+            telegramBotReadyPromise = null;
+            await ensureTelegramBot();
+        }
+        return res.json({
+            status: 'success',
+            databaseReady: true,
+            polling: telegramPolling,
+            pollingError: telegramPollingLastError || null,
+            message: telegramPolling
+                ? 'Replit Database connected and Telegram polling is active.'
+                : 'Replit Database connected. Telegram polling is attempting to acquire the singleton lock.',
+        });
+    } catch (err) {
+        replitDbLastError = describeReplitDbError(err);
+        return res.status(502).json({
+            status: 'error',
+            databaseReady: false,
+            message: `Replit Database connection failed: ${replitDbLastError}`,
+        });
+    }
 });
 
 app.post('/api/settings/telegram/connect-code', requireAuth, requirePermission('modify_settings'), async (req, res) => {
