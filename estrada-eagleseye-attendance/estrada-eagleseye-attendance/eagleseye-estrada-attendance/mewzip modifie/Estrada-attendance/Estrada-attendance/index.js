@@ -55,7 +55,11 @@ const REPLIT_DATABASE_URL = process.env.DATABASE_URL
     || process.env.REPLIT_DATABASE_URL
     || process.env.REPLIT_DB_URL;
 const DB_NAME = process.env.DB_NAME || 'attendance_system';
-const JWT_SECRET = process.env.JWT_SECRET || 'replace_this_secret_in_production';
+const JWT_SECRET = (process.env.JWT_SECRET || '').trim() || 'replace_this_secret_in_production';
+const JWT_ALGORITHM = 'HS256';
+if (!process.env.JWT_SECRET || !process.env.JWT_SECRET.trim()) {
+    console.warn('JWT_SECRET is not configured; using a development fallback. Set JWT_SECRET in Render and restart after login.');
+}
 const DB_ENABLED = !!MONGODB_URI && !MONGODB_URI.includes('YOUR_PASSWORD') && !MONGODB_URI.includes('YOUR_NEW_SECURE_PASSWORD');
 let dbReady = false;
 let replitDbPool = null;
@@ -2441,13 +2445,13 @@ function columnNumberToLetter(number) {
 
 function requireAuth(req, res, next) {
     const authHeader = req.headers.authorization || '';
-    const token = authHeader.split(' ')[1];
+    const token = String(authHeader).trim().match(/^Bearer\s+([^\s]+)$/i)?.[1];
     if (!token) {
         return res.status(401).json({ status: 'error', message: 'Unauthorized' });
     }
 
     try {
-        const payload = jwt.verify(token, JWT_SECRET);
+        const payload = jwt.verify(token, JWT_SECRET, { algorithms: [JWT_ALGORITHM] });
         req.admin = payload;
         const requestedOrgId = String(req.headers['x-org-id'] || '').trim();
         const organisationSelectionExempt = req.path === '/api/organizations' || req.path === '/api/auth/status';
@@ -2466,6 +2470,13 @@ function requireAuth(req, res, next) {
         }
         return next();
     } catch (err) {
+        if (err.name === 'TokenExpiredError') {
+            return res.status(401).json({ status: 'error', message: 'Session expired. Please log in again.' });
+        }
+        if (err.name === 'JsonWebTokenError') {
+            console.warn(`JWT verification failed: ${err.message}. Ensure JWT_SECRET is identical across all Render instances and restart.`);
+            return res.status(401).json({ status: 'error', message: 'Invalid session. Please log in again.' });
+        }
         return res.status(401).json({ status: 'error', message: 'Invalid token' });
     }
 }
@@ -3035,7 +3046,7 @@ app.post('/api/auth/login', (req, res) => {
             organisationIds: identity.organisationIds || ['*'],
             environmentAccess: identity.environmentAccess || ['*'],
             permissions: identity.permissions || ['*'],
-        }, JWT_SECRET, { expiresIn: '8h' });
+        }, JWT_SECRET, { algorithm: JWT_ALGORITHM, expiresIn: '8h' });
         return res.json({ status: 'success', token, adminId: identity.username, name: identity.name || identity.username, role: identity.role });
     };
 
