@@ -40,6 +40,14 @@ function ensureInsightFaceModels() {
 
 dotenv.config({ path: path.join(__dirname, '.env'), override: false });
 
+function firstConfiguredEnv(...names) {
+    for (const name of names) {
+        const value = process.env[name];
+        if (typeof value === 'string' && value.trim()) return value.trim();
+    }
+    return '';
+}
+
 console.log('STARTUP:', 'cwd', process.cwd(), '__dirname', __dirname, 'MONGODB_URI set?', !!process.env.MONGODB_URI);
 
 const app = express();
@@ -56,19 +64,21 @@ const SERVER_INSTANCE_ID = crypto.randomUUID();
 const APP_RESTART_EXIT_CODE = 75;
 let appRestartRequested = false;
 
-const MONGODB_URI = process.env.MONGODB_URI;
+const MONGODB_URI = firstConfiguredEnv('MONGODB_URI', 'MONGO_URI');
 const REPLIT_DATABASE_URL = process.env.DATABASE_URL
     || process.env.Database_URL
     || process.env.REPLIT_DATABASE_URL
     || process.env.REPLIT_DB_URL;
 const DB_NAME = process.env.DB_NAME || 'attendance_system';
-const configuredJwtSecret = (process.env.JWT_SECRET || '').trim();
+const configuredJwtSecret = firstConfiguredEnv('SESSION_SECRET', 'JWT_SECRET');
 const JWT_SECRET = configuredJwtSecret || crypto.randomBytes(64).toString('hex');
 const JWT_ALGORITHM = 'HS256';
 if (!configuredJwtSecret) {
-    console.warn('JWT_SECRET is not configured; sessions will be invalidated after each restart. Set JWT_SECRET in Render.');
+    console.warn('SESSION_SECRET/JWT_SECRET is not configured; sessions will be invalidated after each restart. Set a stable session secret in Render.');
 }
 const DB_ENABLED = !!MONGODB_URI && !MONGODB_URI.includes('YOUR_PASSWORD') && !MONGODB_URI.includes('YOUR_NEW_SECURE_PASSWORD');
+const IS_RENDER = Boolean(process.env.RENDER || process.env.RENDER_SERVICE_ID);
+const TELEGRAM_LOCK_USE_POSTGRES = Boolean(REPLIT_DATABASE_URL) && !IS_RENDER;
 let dbReady = false;
 let replitDbPool = null;
 let replitDbReady = false;
@@ -76,6 +86,10 @@ let replitDbLastError = '';
 let replitDbConnectPromise = null;
 let replitDbRetryTimer = null;
 let telegramPollerLockClient = null;
+let telegramMongoPollerLockHeld = false;
+let telegramMongoPollerLockRenewTimer = null;
+const TELEGRAM_MONGO_LOCK_ID = 'telegram-bot-poller';
+const TELEGRAM_MONGO_LOCK_LEASE_MS = 90000;
 
 if (!DB_ENABLED) {
     console.warn('⚠️ MongoDB is disabled because MONGODB_URI is missing or contains a placeholder.');
@@ -84,13 +98,16 @@ if (!DB_ENABLED) {
 
 app.get('/health', (req, res) => {
     return res.json({
-        status: dbReady && replitDbReady ? 'ok' : 'degraded',
+        status: dbReady ? 'ok' : 'degraded',
         instanceId: SERVER_INSTANCE_ID,
         port: process.env.PORT || 5000,
         dbUriSet: !!MONGODB_URI,
         dbConnected: dbReady,
-        replitDbUriSet: !!REPLIT_DATABASE_URL,
+        telegramPolling: telegramPolling,
+        telegramPollerLockBackend: telegramPollerLockBackend(),
+        telegramPollerLockHeld: isTelegramPollerLockHeld(),
         replitDbConnected: replitDbReady,
+        replitDbUriSet: !!REPLIT_DATABASE_URL,
         cwd: process.cwd(),
         dirname: __dirname,
     });
@@ -259,6 +276,7 @@ let faceRecognitionLogCollection = createNoopCollection();
 let telegramOrgSelectionCollection = createNoopCollection();
 let telegramDiscoveredGroupCollection = createNoopCollection();
 let telegramConnectChallengeCollection = createNoopCollection();
+let telegramPollerLockCollection = createNoopCollection();
 const faceRecognitionTokens = new Map();
 const dailySummaryTimers = new Map();
 let lastAbsenceCutoffRun = '';
@@ -569,6 +587,7 @@ async function connectDb() {
     telegramOrgSelectionCollection = db.collection('Telegram Organization Selections');
     telegramDiscoveredGroupCollection = db.collection('Telegram Organization Groups');
     telegramConnectChallengeCollection = db.collection('Telegram Group Connect Challenges');
+    telegramPollerLockCollection = db.collection('Telegram Poller Locks');
 
     // Attendance records are organization-scoped. Older records predate the
     // spreadsheetId field and belong to the primary spreadsheet.
@@ -604,6 +623,7 @@ async function connectDb() {
         telegramDiscoveredGroupCollection.createIndex({ orgId: 1, environment: 1, chatId: 1 }, { unique: true }),
         telegramConnectChallengeCollection.createIndex({ challengeHash: 1 }, { unique: true }),
         telegramConnectChallengeCollection.createIndex({ expiresAt: 1 }, { expireAfterSeconds: 0 }),
+        telegramPollerLockCollection.createIndex({ expiresAt: 1 }),
     ]);
 
     OrganizationModel = mongoose.model('Organization', organizationSchema);
@@ -986,11 +1006,11 @@ const STATUS_COLORS = { '/': 0x2ecc71, L: 0xe67e22, E: 0xf1c40f, X: 0xe74c3c };
 const DEFAULT_EMBED_COLOR = 0x95a5a6;
 const MARK_LABELS = { '/': 'Present', L: 'Late', E: 'Excused', X: 'Absent' };
 
-const DISCORD_BOT_TOKEN = (process.env.DISCORD_BOT_TOKEN || '').trim();
-const DISCORD_CHANNEL_ID = (process.env.DISCORD_CHANNEL_ID || '').trim();
-const DISCORD_GUILD_NAME = (process.env.DISCORD_GUILD_NAME || "Yozpyr's Server").trim();
-const TELEGRAM_BOT_TOKEN = (process.env.TELEGRAM_BOT_TOKEN || '').trim();
-const TELEGRAM_CHAT_ID = (process.env.TELEGRAM_CHAT_ID || '').trim();
+const DISCORD_BOT_TOKEN = firstConfiguredEnv('DISCORD_BOT_TOKEN', 'DISCORD_TOKEN');
+const DISCORD_CHANNEL_ID = firstConfiguredEnv('DISCORD_CHANNEL_ID');
+const DISCORD_GUILD_NAME = firstConfiguredEnv('DISCORD_GUILD_NAME') || "Yozpyr's Server";
+const TELEGRAM_BOT_TOKEN = firstConfiguredEnv('TELEGRAM_BOT_TOKEN', 'TELEGRAM_TOKEN');
+const TELEGRAM_CHAT_ID = firstConfiguredEnv('TELEGRAM_CHAT_ID');
 let discordBotClient = null;
 let discordBotReadyPromise = null;
 let telegramBotReadyPromise = null;
@@ -1996,25 +2016,125 @@ async function handleTelegramUpdate(update) {
     if (reply) await sendTelegramBotMessage(reply, message.chat.id);
 }
 
-async function acquireTelegramPollingLock() {
-    if (!replitDbPool || !replitDbReady) {
-        telegramPollingLastError = 'Telegram polling is waiting for Replit Database (DATABASE_URL) to provide the Autoscale singleton lock.';
-        console.warn(`⚠️ ${telegramPollingLastError}`);
-        return false;
+function telegramPollerLockBackend() {
+    if (TELEGRAM_LOCK_USE_POSTGRES) return 'PostgreSQL advisory lock';
+    if (DB_ENABLED) return 'MongoDB lease';
+    return 'unavailable';
+}
+
+function isTelegramPollerLockHeld() {
+    return Boolean(telegramPollerLockClient || telegramMongoPollerLockHeld);
+}
+
+function isTelegramPollerLockBackendReady() {
+    return TELEGRAM_LOCK_USE_POSTGRES ? replitDbReady : dbReady;
+}
+
+async function renewMongoTelegramPollingLock() {
+    if (!telegramMongoPollerLockHeld || !dbReady) return false;
+    const now = new Date();
+    const result = await telegramPollerLockCollection.updateOne(
+        { _id: TELEGRAM_MONGO_LOCK_ID, owner: SERVER_INSTANCE_ID, expiresAt: { $gt: now } },
+        { $set: { expiresAt: new Date(now.getTime() + TELEGRAM_MONGO_LOCK_LEASE_MS), renewedAt: now } },
+    );
+    return result.matchedCount === 1;
+}
+
+async function loseMongoTelegramPollingLock(reason) {
+    if (!telegramMongoPollerLockHeld) return;
+    telegramMongoPollerLockHeld = false;
+    telegramPollingLastError = reason;
+    console.error(`Telegram poller lost its MongoDB lease: ${reason}`);
+    telegramPolling = false;
+    telegramPollingAbortController?.abort();
+    if (telegramMongoPollerLockRenewTimer) {
+        clearInterval(telegramMongoPollerLockRenewTimer);
+        telegramMongoPollerLockRenewTimer = null;
     }
-    const client = await replitDbPool.connect();
-    try {
-        const result = await client.query('SELECT pg_try_advisory_lock(48273119) AS acquired');
-        if (!result.rows[0]?.acquired) {
-            client.release();
-            telegramPollingLastError = '';
-            console.warn('⏸️ Telegram polling is already active in another app instance; this instance will stay idle.');
+    if (telegramPollingPromise) await telegramPollingPromise;
+    telegramPollingPromise = null;
+    await telegramPollerLockCollection.deleteOne({ _id: TELEGRAM_MONGO_LOCK_ID, owner: SERVER_INSTANCE_ID }).catch((err) => {
+        console.error('Could not release lost Telegram MongoDB lease:', err.message);
+    });
+    scheduleTelegramPollerRetry();
+}
+
+function startMongoTelegramPollingLockRenewal() {
+    if (telegramMongoPollerLockRenewTimer) clearInterval(telegramMongoPollerLockRenewTimer);
+    telegramMongoPollerLockRenewTimer = setInterval(async () => {
+        try {
+            if (!(await renewMongoTelegramPollingLock())) {
+                await loseMongoTelegramPollingLock('The lease expired or another instance acquired it.');
+            }
+        } catch (err) {
+            await loseMongoTelegramPollingLock(safeTelegramError(err));
+        }
+    }, Math.floor(TELEGRAM_MONGO_LOCK_LEASE_MS / 3));
+    telegramMongoPollerLockRenewTimer.unref?.();
+}
+
+async function acquireTelegramPollingLock() {
+    if (TELEGRAM_LOCK_USE_POSTGRES) {
+        if (!replitDbPool || !replitDbReady) {
+            telegramPollingLastError = 'Telegram polling is waiting for the configured PostgreSQL advisory lock database.';
+            console.warn(`⚠️ ${telegramPollingLastError}`);
             return false;
         }
-        telegramPollerLockClient = client;
+        const client = await replitDbPool.connect();
+        try {
+            const result = await client.query('SELECT pg_try_advisory_lock(48273119) AS acquired');
+            if (!result.rows[0]?.acquired) {
+                client.release();
+                telegramPollingLastError = '';
+                console.warn('⏸️ Telegram polling is already active in another app instance; this instance will stay idle.');
+                return false;
+            }
+            telegramPollerLockClient = client;
+            return true;
+        } catch (err) {
+            client.release();
+            throw err;
+        }
+    }
+
+    if (!dbReady) {
+        telegramPollingLastError = 'Telegram polling is waiting for MongoDB to connect before acquiring its singleton lease.';
+        return false;
+    }
+    const now = new Date();
+    try {
+        const result = await telegramPollerLockCollection.updateOne(
+            {
+                _id: TELEGRAM_MONGO_LOCK_ID,
+                $or: [
+                    { owner: SERVER_INSTANCE_ID },
+                    { expiresAt: { $lte: now } },
+                    { expiresAt: { $exists: false } },
+                ],
+            },
+            {
+                $set: {
+                    owner: SERVER_INSTANCE_ID,
+                    expiresAt: new Date(now.getTime() + TELEGRAM_MONGO_LOCK_LEASE_MS),
+                    renewedAt: now,
+                },
+                $setOnInsert: { createdAt: now },
+            },
+            { upsert: true },
+        );
+        if (result.matchedCount !== 1 && result.upsertedCount !== 1) {
+            telegramPollingLastError = '';
+            return false;
+        }
+        telegramMongoPollerLockHeld = true;
+        telegramPollingLastError = '';
+        startMongoTelegramPollingLockRenewal();
         return true;
     } catch (err) {
-        client.release();
+        if (err.code === 11000) {
+            telegramPollingLastError = '';
+            return false;
+        }
         throw err;
     }
 }
@@ -2083,6 +2203,10 @@ async function stopTelegramPolling({ pause = true } = {}) {
     }
     if (telegramPollingPromise) await telegramPollingPromise;
     telegramPollingPromise = null;
+    if (telegramMongoPollerLockRenewTimer) {
+        clearInterval(telegramMongoPollerLockRenewTimer);
+        telegramMongoPollerLockRenewTimer = null;
+    }
     if (telegramPollerLockClient) {
         const client = telegramPollerLockClient;
         telegramPollerLockClient = null;
@@ -2091,6 +2215,13 @@ async function stopTelegramPolling({ pause = true } = {}) {
         } finally {
             client.release();
         }
+    }
+    if (telegramMongoPollerLockHeld) {
+        telegramMongoPollerLockHeld = false;
+        await telegramPollerLockCollection.deleteOne({
+            _id: TELEGRAM_MONGO_LOCK_ID,
+            owner: SERVER_INSTANCE_ID,
+        });
     }
 }
 
@@ -2563,7 +2694,7 @@ function authenticateRequest(req, res, next, allowScanner) {
             return res.status(401).json({ status: 'error', message: 'Session expired. Please log in again.' });
         }
         if (err.name === 'JsonWebTokenError') {
-            console.warn(`JWT verification failed: ${err.message}. Ensure JWT_SECRET is identical across all Render instances and restart.`);
+            console.warn(`JWT verification failed: ${err.message}. Ensure SESSION_SECRET/JWT_SECRET is identical across all Render instances and restart.`);
             return res.status(401).json({ status: 'error', message: 'Invalid session. Please log in again.' });
         }
         return res.status(401).json({ status: 'error', message: 'Invalid token' });
@@ -3298,9 +3429,10 @@ app.get('/api/settings/telegram/discovery', requireAuth, requirePermission('modi
             error: null,
             webhookConfigured: false,
             polling: telegramPolling,
-            pollerLockHeld: Boolean(telegramPollerLockClient),
-            databaseReady: replitDbReady,
-            databaseUrlConfigured: Boolean(REPLIT_DATABASE_URL),
+            pollerLockHeld: isTelegramPollerLockHeld(),
+            databaseReady: TELEGRAM_LOCK_USE_POSTGRES ? replitDbReady : dbReady,
+            databaseBackend: TELEGRAM_LOCK_USE_POSTGRES ? 'PostgreSQL' : 'MongoDB',
+            databaseUrlConfigured: TELEGRAM_LOCK_USE_POSTGRES,
             databaseError: replitDbLastError || null,
             pollingError: telegramPollingLastError || null,
         },
@@ -3309,7 +3441,7 @@ app.get('/api/settings/telegram/discovery', requireAuth, requirePermission('modi
     };
 
     if (!TELEGRAM_BOT_TOKEN) {
-        result.bot.error = 'TELEGRAM_BOT_TOKEN is missing from Replit Secrets for this app environment.';
+        result.bot.error = 'TELEGRAM_BOT_TOKEN (or TELEGRAM_TOKEN) is missing from the Render environment.';
         return res.json(result);
     }
 
@@ -3333,12 +3465,34 @@ app.get('/api/settings/telegram/discovery', requireAuth, requirePermission('modi
 });
 
 app.post('/api/settings/telegram/retry-database', requireAuth, requirePermission('modify_settings'), async (req, res) => {
-    if (!REPLIT_DATABASE_URL) {
-        replitDbLastError = 'DATABASE_URL is missing from this app deployment’s environment. Add it to the published app Secrets and restart the deployment.';
-        return res.status(503).json({
-            status: 'error',
-            databaseReady: false,
-            message: replitDbLastError,
+    if (!TELEGRAM_LOCK_USE_POSTGRES) {
+        if (!dbReady) {
+            return res.status(503).json({
+                status: 'error',
+                databaseReady: false,
+                message: 'MongoDB is not connected. Check MONGODB_URI and the MongoDB Atlas network access list.',
+            });
+        }
+        if (!TELEGRAM_BOT_TOKEN) {
+            return res.status(503).json({
+                status: 'error',
+                databaseReady: true,
+                message: 'TELEGRAM_BOT_TOKEN (or TELEGRAM_TOKEN) is missing from the Render environment.',
+            });
+        }
+        if (!telegramPolling) {
+            telegramPollingPaused = false;
+            telegramBotReadyPromise = null;
+            await ensureTelegramBot();
+        }
+        return res.json({
+            status: 'success',
+            databaseReady: true,
+            polling: telegramPolling,
+            pollingError: telegramPollingLastError || null,
+            message: telegramPolling
+                ? 'MongoDB is connected and Telegram polling is active.'
+                : 'MongoDB is connected. Telegram is retrying its singleton lease or bot connection.',
         });
     }
 
@@ -3379,14 +3533,14 @@ app.post('/api/settings/telegram/connect-code', requireAuth, requirePermission('
     if (!SettingsModel) return res.status(503).json({ status: 'error', message: 'Settings require MongoDB to be connected.' });
     const orgCtx = getActiveOrgContext(req);
     if (!orgCtx?.orgId) return res.status(400).json({ status: 'error', message: 'Select an organisation first.' });
-    if (!replitDbPool || !replitDbReady) {
+    if (!isTelegramPollerLockBackendReady()) {
         return res.status(503).json({
             status: 'error',
-            message: 'Telegram polling is waiting for Replit Database so Autoscale can elect one poller. Connect the database, then generate the group code again.',
+            message: 'Telegram polling is waiting for its configured database lock backend. Check the database connection, then try again.',
         });
     }
     if (!TELEGRAM_BOT_TOKEN) {
-        return res.status(503).json({ status: 'error', message: 'TELEGRAM_BOT_TOKEN is missing from Replit Secrets for this app environment.' });
+        return res.status(503).json({ status: 'error', message: 'TELEGRAM_BOT_TOKEN (or TELEGRAM_TOKEN) is missing from the Render environment.' });
     }
     try {
         const bot = await telegramApi('getMe');
@@ -3428,12 +3582,12 @@ app.post('/api/settings/telegram/connect-code', requireAuth, requirePermission('
 
 app.post('/api/settings/telegram/use-polling', requireAuth, requirePermission('modify_settings'), async (req, res) => {
     if (!TELEGRAM_BOT_TOKEN) {
-        return res.status(503).json({ status: 'error', message: 'TELEGRAM_BOT_TOKEN is missing from Replit Secrets for this app environment.' });
+        return res.status(503).json({ status: 'error', message: 'TELEGRAM_BOT_TOKEN (or TELEGRAM_TOKEN) is missing from the Render environment.' });
     }
-    if (!replitDbPool || !replitDbReady) {
+    if (!isTelegramPollerLockBackendReady()) {
         return res.status(503).json({
             status: 'error',
-            message: 'The webhook was not changed. Replit Database must connect first so the Autoscale app can run exactly one Telegram poller.',
+            message: 'The webhook was not changed. The configured database must connect before the app can start a single Telegram poller.',
         });
     }
     try {
@@ -3460,7 +3614,7 @@ app.post('/api/settings/telegram/select-group', requireAuth, requirePermission('
     if (!orgCtx?.orgId) return res.status(400).json({ status: 'error', message: 'Select an organisation first.' });
     const environment = activeEnvironment(req);
     if (!TELEGRAM_BOT_TOKEN) {
-        return res.status(503).json({ status: 'error', message: 'TELEGRAM_BOT_TOKEN is missing from Replit Secrets for this app environment.' });
+        return res.status(503).json({ status: 'error', message: 'TELEGRAM_BOT_TOKEN (or TELEGRAM_TOKEN) is missing from the Render environment.' });
     }
 
     const groupId = String(req.body?.groupId || '').trim();
@@ -3777,8 +3931,8 @@ app.post('/api/integrations/:service/:action', requireAuth, async (req, res) => 
             const connected = await ensureDiscordBot();
             if (!connected || !discordBotClient?.isReady()) {
                 const message = DISCORD_BOT_TOKEN
-                    ? 'Discord could not connect. Check the Replit Secret DISCORD_BOT_TOKEN and the application logs.'
-                    : 'Set DISCORD_BOT_TOKEN in Replit Secrets, then restart or reconnect the app.';
+                        ? 'Discord could not connect. Check DISCORD_BOT_TOKEN (or DISCORD_TOKEN) in the Render Environment and review the application logs.'
+                        : 'Set DISCORD_BOT_TOKEN in the Render Environment, then restart or reconnect the app.';
                 return res.status(502).json({ status: 'error', service, action, connected: false, message });
             }
             if (action === 'test') {
@@ -3832,7 +3986,7 @@ app.post('/api/integrations/:service/:action', requireAuth, async (req, res) => 
                         service,
                         action,
                         connected: false,
-                        message: 'Set TELEGRAM_BOT_TOKEN in Replit Secrets, then restart or reconnect the app.',
+                        message: 'Set TELEGRAM_BOT_TOKEN in the Render Environment, then restart or reconnect the app.',
                     });
                 }
                 const bot = await telegramApi('getMe');
@@ -3856,7 +4010,7 @@ app.post('/api/integrations/:service/:action', requireAuth, async (req, res) => 
                 polling: telegramPolling,
                 pollingError: telegramPollingLastError || null,
                 message: connected
-                    ? (telegramPolling ? 'Telegram bot connected and polling is active.' : 'Telegram bot connected; polling is waiting for the Replit Database singleton lock.')
+                    ? (telegramPolling ? 'Telegram bot connected and polling is active.' : `Telegram bot connected; polling is waiting for the ${telegramPollerLockBackend()} singleton lock.`)
                     : 'Telegram bot connection failed. Check TELEGRAM_BOT_TOKEN and the application logs.',
             });
         }
@@ -6024,29 +6178,29 @@ process.on('unhandledRejection', (reason) => {
     console.error('Unhandled rejection:', reason);
 });
 
-// Bind the HTTP port before connecting to external services. Replit's Autoscale
-// health check must be able to reach `/` even when MongoDB is slow or
-// temporarily unavailable; database-backed routes can report their own errors
-// until the connection is ready.
+// Bind the HTTP port before connecting to external services so Render health
+// checks can succeed while MongoDB is still connecting.
 const server = app.listen(PORT, '0.0.0.0', () => {
     console.log(`🚀 Attendance server running on port ${PORT} (bound to 0.0.0.0)`);
     scheduleAbsenceMarking();
     ensureDiscordBot();
 
-    connectDb()
+    const mongoStartup = connectDb()
         .then(() => console.log('✅ Startup database initialization complete'))
         .catch((err) => {
             console.error('Unable to connect to MongoDB; HTTP server remains available:', err.message);
         });
 
-    // Connect to Replit Database before starting Telegram polling so the
-    // advisory lock can prevent duplicate getUpdates consumers.
-    connectReplitDb()
-        .catch((err) => {
-            replitDbReady = false;
-            console.error('Unable to connect to Replit Database; HTTP server remains available:', err.message);
-        })
-        .finally(() => ensureTelegramBot());
+    if (TELEGRAM_LOCK_USE_POSTGRES) {
+        connectReplitDb()
+            .catch((err) => {
+                replitDbReady = false;
+                console.error('Unable to connect to the legacy Telegram poller lock database; HTTP server remains available:', err.message);
+            })
+            .finally(() => ensureTelegramBot());
+    } else {
+        mongoStartup.finally(() => ensureTelegramBot());
+    }
 });
 
 server.on('error', (err) => {
@@ -6061,8 +6215,27 @@ server.on('error', (err) => {
 
 function shutdown(signal) {
     console.log(`${signal} received; shutting down HTTP server.`);
-    server.close(() => process.exit(0));
-    setTimeout(() => process.exit(1), 10000).unref();
+    const forceExitTimer = setTimeout(() => process.exit(1), 10000);
+    forceExitTimer.unref();
+    const serverClosed = new Promise((resolve) => {
+        server.close(resolve);
+        server.closeIdleConnections?.();
+    });
+    Promise.allSettled([
+        serverClosed,
+        stopTelegramPolling({ pause: false }),
+        discordBotClient ? Promise.resolve().then(() => discordBotClient.destroy()) : Promise.resolve(),
+        mongoose.connection.readyState !== 0 ? mongoose.disconnect() : Promise.resolve(),
+        replitDbPool ? replitDbPool.end() : Promise.resolve(),
+    ]).then((results) => {
+        clearTimeout(forceExitTimer);
+        for (const result of results) {
+            if (result.status === 'rejected') {
+                console.error('Shutdown cleanup failed:', result.reason?.message || result.reason);
+            }
+        }
+        process.exit(0);
+    });
 }
 
 process.once('SIGTERM', () => shutdown('SIGTERM'));

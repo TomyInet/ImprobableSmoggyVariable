@@ -22,7 +22,7 @@ A QR code-based student attendance tracker using Node.js, MongoDB Atlas, and Goo
 |---|---|---|
 | `MONGODB_URI` | ✅ | MongoDB Atlas connection string |
 | `DB_NAME` | optional | Database name (default: `attendance_system`) |
-| `JWT_SECRET` | ✅ | Strong JWT signing secret |
+| `SESSION_SECRET` or `JWT_SECRET` | ✅ | Stable session signing secret (Render supports either name) |
 | `ADMIN_USERNAME` | for bootstrap login | Initial administrator username; configure with `ADMIN_PASSWORD` |
 | `ADMIN_PASSWORD` | for bootstrap login | Initial administrator password; store as a Render secret |
 | `GOOGLE_CREDENTIALS_JSON` | optional | Google service-account JSON for Render-hosted Sheets integration |
@@ -34,7 +34,7 @@ A QR code-based student attendance tracker using Node.js, MongoDB Atlas, and Goo
 | `DISCORD_CHANNEL_ID` | optional | Discord text-channel ID for bot notifications. |
 | `DISCORD_GUILD_NAME` | optional | Target server name when `DISCORD_CHANNEL_ID` is not set. |
 
-Set deployment values in the Render environment. The Settings > Discord Bot and Settings > Telegram Bot panels can check/reconnect the integrations; never paste bot tokens into organization settings or chat.
+Set deployment values in the Render Environment settings. Use `TELEGRAM_BOT_TOKEN` (or `TELEGRAM_TOKEN`) and `DISCORD_BOT_TOKEN` (or `DISCORD_TOKEN`) for bot tokens. Render uses the MongoDB connection for the Telegram poller singleton lease; it does not require the legacy Replit `DATABASE_URL`. The Settings > Discord Bot and Settings > Telegram Bot panels can check/reconnect the integrations; never paste bot tokens into organization settings or chat.
 
 ## Files
 - `index.js` — Main Express server + all API routes

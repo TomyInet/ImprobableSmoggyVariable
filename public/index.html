@@ -773,7 +773,7 @@
         ],
         discordBot: [],
         telegramBot: [
-            { key:'chatId', label:'Override group ID fallback (optional)', type:'text', help:'Used only when no Administrator group is selected below. Notification chats are configured with TELEGRAM_CHAT_ID in Replit Secrets.' },
+            { key:'chatId', label:'Override group ID fallback (optional)', type:'text', help:'Used only when no Administrator group is selected below. Notification chats are configured with TELEGRAM_CHAT_ID in the Render Environment.' },
             { key:'adminUserIds', label:'Additional Telegram approver IDs (optional)', type:'csv', help:'Separate IDs with commas. Leave blank to allow only administrators of the selected group; group-member IDs are discovered automatically.' },
             { key:'adminGroupId', label:'Administrator group ID (auto-filled)', type:'text', readOnly:true, help:'Connect a discovered Telegram group below. Groups/supergroups are supported; broadcast channels are not.' },
         ],
@@ -1234,7 +1234,7 @@
         fields.innerHTML = guidance + actionMarkup + (rendered.length
             ? rendered.join('')
             : selectedSettingsCategory === 'discordBot'
-                ? '<p style="color:#777;">Discord credentials and channel routing are configured with Replit Secrets below.</p>'
+                ? '<p style="color:#777;">Discord credentials and channel routing are configured in the Render Environment settings.</p>'
                 : '<p style="color:#777;">This category is managed through the linked app area above.</p>');
         if (selectedSettingsCategory === 'telegramBot') {
             fields.insertAdjacentHTML('beforeend', `
@@ -1242,13 +1242,13 @@
                     <h4 style="margin:0 0 8px;">Connect the override approval group</h4>
                     <p style="margin:0 0 10px;color:#cbd5e1;font-size:.86rem;">
                         Generate a one-time code below, add the bot to a Telegram group or supergroup (not a broadcast channel), promote it to group admin, then send the displayed command in that group. The app discovers the group ID for you.
-                        The bot token is read from Replit Secrets as <code>TELEGRAM_BOT_TOKEN</code>; do not paste it here or in chat.
+                        The bot token is read from the Render Environment as <code>TELEGRAM_BOT_TOKEN</code> (or <code>TELEGRAM_TOKEN</code>); do not paste it here or in chat.
                     </p>
                     <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
                         <button class="btn btn-sm btn-dark" type="button" onclick="runTelegramIntegrationAction('status')">Check connection</button>
                         <button class="btn btn-sm btn-dark" type="button" onclick="runTelegramIntegrationAction('reconnect')">Reconnect polling</button>
                         <button class="btn btn-sm btn-dark" type="button" onclick="runTelegramIntegrationAction('disconnect')">Pause polling</button>
-                        <button class="btn btn-sm btn-dark" type="button" onclick="retryTelegramDatabase()">Retry database connection</button>
+                        <button class="btn btn-sm btn-dark" type="button" onclick="retryTelegramDatabase()">Retry bot/database connection</button>
                         <button class="btn btn-sm btn-dark" type="button" onclick="loadTelegramSetup()">Check bot and refresh groups</button>
                         <button class="btn btn-sm btn-dark" type="button" onclick="generateTelegramConnectCode()">Generate group code</button>
                         <button class="btn btn-sm btn-dark" id="telegram-use-polling" type="button" style="display:none;" onclick="enableTelegramPolling()">Switch bot to app polling</button>
@@ -1267,7 +1267,7 @@
                 <div class="telegram-setup-panel" style="margin-top:18px;padding:14px;border:1px solid #334155;border-radius:10px;background:#0f172a;">
                     <h4 style="margin:0 0 8px;">Discord bot connection</h4>
                     <p style="margin:0 0 10px;color:#cbd5e1;font-size:.86rem;">
-                        Set <code>DISCORD_BOT_TOKEN</code> in Replit Secrets. Configure <code>DISCORD_CHANNEL_ID</code> or <code>DISCORD_GUILD_NAME</code> there as well. The bot needs permission to view and send messages in its target channel. Secrets are never shown here.
+                        Set <code>DISCORD_BOT_TOKEN</code> (or <code>DISCORD_TOKEN</code>) in Render Environment. Configure <code>DISCORD_CHANNEL_ID</code> or <code>DISCORD_GUILD_NAME</code> there as well. The bot needs permission to view and send messages in its target channel. Secrets are never shown here.
                     </p>
                     <div style="display:flex;gap:8px;flex-wrap:wrap;">
                         <button class="btn btn-sm btn-dark" type="button" onclick="runDiscordIntegrationAction('status')">Check connection</button>
@@ -1320,15 +1320,11 @@
             const pollingButton = document.getElementById('telegram-use-polling');
             if (pollingButton) pollingButton.style.display = bot.webhookConfigured ? '' : 'none';
             const messages = [];
-            if (!bot.tokenConfigured) messages.push('Bot token is missing from Replit Secrets for this environment.');
+            if (!bot.tokenConfigured) messages.push('Bot token is missing from the Render Environment.');
             else if (!bot.connected) messages.push(`Telegram connection failed: ${bot.error || 'Unknown error.'}`);
             else messages.push(`Bot connected${bot.username ? ` as @${bot.username}` : ''}.`);
             messages.push(bot.polling ? 'Long polling is active.' : 'Long polling is not active.');
-            if (!bot.databaseReady) {
-                messages.push(bot.databaseUrlConfigured
-                    ? `Replit Database connection failed: ${bot.databaseError || 'No connection details reported.'}`
-                    : 'DATABASE_URL is missing from the published app environment. Add the Replit PostgreSQL URL to the published app Secrets, then restart the deployment.');
-            }
+            if (!bot.databaseReady) messages.push(`${bot.databaseBackend || 'Database'} connection is not ready${bot.databaseError ? `: ${bot.databaseError}` : '.'}`);
             else if (!bot.pollerLockHeld && bot.polling) messages.push('This instance does not report holding the poller lock.');
             if (bot.webhookConfigured) messages.push('A Telegram webhook is also configured; this app uses long polling, so remove the old webhook before group discovery can work.');
             if (bot.pollingError) messages.push(`Polling issue: ${bot.pollingError}`);
@@ -1382,7 +1378,7 @@
 
     async function retryTelegramDatabase() {
         const status = document.getElementById('telegram-setup-status');
-        if (status) status.textContent = 'Checking the Replit Database connection…';
+        if (status) status.textContent = 'Checking the Telegram connection and database lock…';
         try {
             const res = await fetch('/api/settings/telegram/retry-database', {
                 method: 'POST',
@@ -1390,11 +1386,11 @@
                 body: JSON.stringify({}),
             });
             const data = await res.json();
-            if (!res.ok || data.status !== 'success') throw new Error(data.message || 'Replit Database connection failed.');
+            if (!res.ok || data.status !== 'success') throw new Error(data.message || 'Telegram connection or database lock failed.');
             if (status) status.textContent = data.message;
             await loadTelegramSetup();
         } catch (err) {
-            if (status) status.textContent = err.message || 'Replit Database connection failed.';
+            if (status) status.textContent = err.message || 'Telegram connection or database lock failed.';
         }
     }
 
