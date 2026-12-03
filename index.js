@@ -1,6 +1,7 @@
 const express = require('express');
 const cors = require('cors');
 const path = require('path');
+const fs = require('fs');
 const crypto = require('crypto');
 const jwt = require('jsonwebtoken');
 const { google } = require('googleapis');
@@ -523,8 +524,27 @@ function requireIdAdmin(req, res, next) {
     return next();
 }
 
+function getGoogleCredentials() {
+    if (process.env.GOOGLE_CREDENTIALS_JSON) {
+        try {
+            return JSON.parse(process.env.GOOGLE_CREDENTIALS_JSON);
+        } catch (err) {
+            console.error('GOOGLE_CREDENTIALS_JSON is not valid JSON.');
+        }
+    }
+    if (fs.existsSync(CREDENTIALS_FILE)) {
+        try {
+            return JSON.parse(fs.readFileSync(CREDENTIALS_FILE, 'utf8'));
+        } catch (err) {
+            console.warn('Local credentials.json could not be parsed.');
+        }
+    }
+    return null;
+}
+
+const googleCredentials = getGoogleCredentials();
 const auth = new google.auth.GoogleAuth({
-    keyFile: CREDENTIALS_FILE,
+    ...(googleCredentials ? { credentials: googleCredentials } : { keyFile: CREDENTIALS_FILE }),
     scopes: ['https://www.googleapis.com/auth/spreadsheets'],
 });
 
@@ -3724,9 +3744,7 @@ app.get('/api/organizations', requireAuth, async (req, res) => {
 
 app.get('/api/organizations/service-account', requireAuth, async (req, res) => {
     try {
-        const raw = require('fs').readFileSync(CREDENTIALS_FILE, 'utf8');
-        const parsed = JSON.parse(raw);
-        return res.json({ status: 'success', email: parsed.client_email || null });
+        return res.json({ status: 'success', email: googleCredentials?.client_email || null });
     } catch (err) {
         return res.status(500).json({ status: 'error', message: 'Could not read service account email.' });
     }
@@ -3781,10 +3799,7 @@ app.post('/api/organizations', requireAuth, requirePermission('manage_organisati
     try {
         let detection;
         let serviceAccountEmail = null;
-        try {
-            const raw = require('fs').readFileSync(CREDENTIALS_FILE, 'utf8');
-            serviceAccountEmail = JSON.parse(raw).client_email || null;
-        } catch (_) {}
+        serviceAccountEmail = googleCredentials?.client_email || null;
         try {
             detection = await detectOrgSheets(spreadsheetId);
         } catch (err) {
@@ -5605,3 +5620,12 @@ server.on('error', (err) => {
     }
     process.exit(1);
 });
+
+function shutdown(signal) {
+    console.log(`${signal} received; shutting down HTTP server.`);
+    server.close(() => process.exit(0));
+    setTimeout(() => process.exit(1), 10000).unref();
+}
+
+process.once('SIGTERM', () => shutdown('SIGTERM'));
+process.once('SIGINT', () => shutdown('SIGINT'));
