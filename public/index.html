@@ -11,6 +11,8 @@
         * { box-sizing: border-box; }
         body { font-family: system-ui,-apple-system,sans-serif; display:flex; flex-direction:column; align-items:center; justify-content:center; width:100%; min-height:100vh; min-height:100dvh; background:#0d0d0d; margin:0; color:#e5e5e5; padding:20px 0; overflow-x:hidden; }
         .scanner-card { background:#1a1a1a; padding:30px; border-radius:20px; box-shadow:0 8px 32px rgba(0,0,0,.6); text-align:center; width:95%; max-width:680px; border:1px solid #2e2e2e; }
+        .public-scanner-mode #tab-bar,.public-scanner-mode #login-overlay,.public-scanner-mode #attendance-view,.public-scanner-mode #generator-view,.public-scanner-mode #ids-view,.public-scanner-mode #settings-view,.public-scanner-mode .modal-overlay { display:none!important; }
+        .public-scanner-mode .scanner-card { max-width:680px; }
         h2 { color:#fff; margin-top:0; font-size:1.15rem; }
         #tab-bar { display:none; justify-content:space-between; align-items:center; border-bottom:1px solid #2e2e2e; margin:-10px -30px 24px -30px; padding:0 24px; }
         .tab-links { display:flex; gap:2px; }
@@ -75,7 +77,7 @@
         .qr-card .qr-wrap { background:#fff; padding:4px; }
         .qr-card .card-name { font-size:.65rem; font-weight:700; color:#111; margin:7px 0 0; line-height:1.3; max-width:120px; word-break:break-word; }
         /* Attendance Management */
-        .att-summary { display:grid; grid-template-columns:repeat(5,1fr); gap:10px; margin-bottom:20px; }
+        .att-summary { display:grid; grid-template-columns:repeat(auto-fit,minmax(110px,1fr)); gap:10px; margin-bottom:20px; }
         @media (max-width:560px) { .att-summary { grid-template-columns:repeat(2,1fr); } }
         .att-stat { background:#111; border:1px solid #2e2e2e; border-radius:12px; padding:14px 10px; text-align:center; }
         .att-stat span { display:block; font-size:1.6rem; font-weight:800; color:#fff; }
@@ -225,6 +227,7 @@
         <form id="login-form" onsubmit="checkLogin(event)">
             <h2>管理员登录</h2>
             <p style="color:#666;font-size:.88rem;margin:0 0 12px 0;">请输入密码以进入考勤系统。</p>
+            <input type="text" id="admin-username" class="login-input" placeholder="Administrator username" autocomplete="username" required>
             <input type="password" id="admin-password" class="login-input" placeholder="请输入密码" autocomplete="current-password">
             <button class="btn" type="submit">登录系统</button>
             <div id="login-error">&#10060; 密码错误，请重试</div>
@@ -311,6 +314,18 @@
             <button class="modal-close" onclick="closeIdDetail()">&#10005;</button>
             <h3 id="id-detail-name">Student</h3>
             <div class="modal-field">
+                <label>Registered Gender</label>
+                <div style="display:flex;gap:8px;">
+                    <select id="id-student-gender" class="login-input" style="margin:0;">
+                        <option value="">Unspecified</option>
+                        <option value="Male">Male</option>
+                        <option value="Female">Female</option>
+                        <option value="Other">Other</option>
+                    </select>
+                    <button class="btn-sm btn-indigo" style="border-radius:8px;" onclick="saveStudentGender()">Save</button>
+                </div>
+            </div>
+            <div class="modal-field">
                 <label>School ID Photo</label>
                 <div id="id-photo-preview" style="background:#111;border:1px solid #2e2e2e;border-radius:10px;min-height:100px;display:flex;align-items:center;justify-content:center;color:#555;font-size:.8rem;margin-bottom:8px;overflow:hidden;">No School ID Uploaded</div>
                 <div style="display:flex;gap:8px;">
@@ -339,18 +354,37 @@
     <div id="attendance-view" class="view-panel">
         <h2>Attendance Management</h2>
 
+        <div style="background:#111;border:1px solid #2e2e2e;border-radius:12px;padding:14px;margin-bottom:16px;">
+            <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+                <strong style="color:#ddd;">Class Delivery</strong>
+                <input id="class-delivery-date" type="date" class="login-input" style="width:auto;padding:8px;margin:0;" onchange="loadClassDelivery()">
+                <select id="class-delivery-status" class="login-input" style="width:auto;padding:8px;margin:0;">
+                    <option>Pending</option><option>Class Delivered</option><option>No Class</option>
+                </select>
+                <button class="btn-sm btn-indigo" style="border-radius:8px;" onclick="saveClassDelivery()">Save status</button>
+                <span id="class-delivery-feedback" style="font-size:.78rem;color:#888;"></span>
+            </div>
+            <div style="font-size:.75rem;color:#777;margin-top:8px;">
+                This month: <span id="classes-delivered-count">0</span> delivered ·
+                <span id="classes-no-delivery-count">0</span> no class ·
+                <span id="classes-pending-count">0</span> pending.
+                Automatic absences are recorded only on days marked Class Delivered.
+            </div>
+        </div>
+
         <div class="att-summary">
-            <div class="att-stat green"><span id="cnt-present">—</span><label>Present*</label></div>
+            <div class="att-stat green"><span id="cnt-present">—</span><label>Present</label></div>
+            <div class="att-stat"><span id="cnt-male-present">—</span><label>Male Present</label></div>
+            <div class="att-stat"><span id="cnt-female-present">—</span><label>Female Present</label></div>
             <div class="att-stat yellow"><span id="cnt-late">—</span><label>Late</label></div>
             <div class="att-stat" style="border-color:#eab308;"><span id="cnt-excused" style="color:#eab308;">—</span><label>Excused</label></div>
             <div class="att-stat red"><span id="cnt-absent">—</span><label>Absent</label></div>
             <div class="att-stat gray"><span id="cnt-unmarked">—</span><label>Unmarked</label></div>
         </div>
-        <p style="color:#666;font-size:.78rem;margin:-6px 0 16px 0;">* Present includes Late</p>
-
         <div class="sub-tabs">
             <button class="sub-tab active" id="stab-students" onclick="switchSubTab('students')">Students</button>
             <button class="sub-tab" id="stab-logs" onclick="switchSubTab('logs')">Override Log</button>
+            <button class="sub-tab" id="stab-scanlogs" onclick="switchSubTab('scanlogs')">Scan Logs</button>
             <button class="sub-tab" id="stab-repair" onclick="switchSubTab('repair')">&#128295; Fix Dates</button>
         </div>
 
@@ -398,6 +432,29 @@
                         <th>Old</th><th>New</th><th>Reason</th>
                     </tr></thead>
                     <tbody id="log-tbody"><tr><td colspan="6" class="empty-state">Select a filter to load logs.</td></tr></tbody>
+                </table>
+            </div>
+        </div>
+
+        <div id="att-scan-logs-panel" style="display:none">
+            <div class="log-filters">
+                <input class="log-search" id="scan-log-student" placeholder="Student..." oninput="loadScanLogs()">
+                <input class="log-search" id="scan-log-date" type="date" onchange="loadScanLogs()">
+                <input class="log-search" id="scan-log-admin" placeholder="Administrator..." oninput="loadScanLogs()">
+                <select class="log-search" id="scan-log-action" onchange="loadScanLogs()">
+                    <option value="">All actions</option>
+                    <option>QR Code</option><option>Face Recognition</option>
+                    <option>Manual Override</option><option>Attendance Override</option>
+                </select>
+                <select class="log-search" id="scan-log-status" onchange="loadScanLogs()">
+                    <option value="">All statuses</option>
+                    <option>Present</option><option>Late</option><option>Absent</option><option>Excused</option>
+                </select>
+            </div>
+            <div class="log-table-wrap">
+                <table>
+                    <thead><tr><th>Time</th><th>Action</th><th>Student</th><th>Original</th><th>Updated</th><th>Administrator</th><th>Reason</th></tr></thead>
+                    <tbody id="scan-log-tbody"><tr><td colspan="7" class="empty-state">Loading scan and override events...</td></tr></tbody>
                 </table>
             </div>
         </div>
@@ -521,8 +578,8 @@
             <input type="time" id="ov-timein">
         </div>
         <div class="modal-field">
-            <label>Reason (optional)</label>
-            <textarea id="ov-reason" placeholder="e.g. Doctor's appointment"></textarea>
+            <label>Reason (required)</label>
+            <textarea id="ov-reason" required placeholder="e.g. Doctor's appointment"></textarea>
         </div>
         <div class="modal-field" id="ov-attachment-wrap" style="display:none">
             <label>Supporting Document (optional)</label>
@@ -541,8 +598,8 @@
         <h3 id="bulk-title">Bulk Override</h3>
         <p id="bulk-desc" style="color:#888;font-size:.88rem;margin:0 0 14px 0;"></p>
         <div class="modal-field">
-            <label>Reason (optional)</label>
-            <textarea id="bulk-reason" placeholder="Reason for bulk action..."></textarea>
+            <label>Reason (required)</label>
+            <textarea id="bulk-reason" required placeholder="Reason for bulk action..."></textarea>
         </div>
         <div class="modal-field" id="bulk-attachment-wrap" style="display:none">
             <label>Supporting Document (optional)</label>
@@ -564,7 +621,7 @@
             <p style="color:#888;font-size:.85rem;margin:0 0 14px 0;">Each organization has its own Google Sheet, roster, and Discord notifications — fully separate from every other organization.</p>
             <div class="modal-field">
                 <label>Organization Name</label>
-                <input type="text" id="org-name" placeholder="e.g. The Eagle's Eye">
+                <input type="text" id="org-name" placeholder="e.g. School or organization name">
             </div>
             <div class="modal-field">
                 <label>Google Sheet Link</label>
@@ -616,10 +673,16 @@
 </div>
 
 <script>
-    let authToken = null, adminName = null, adminRole = null;
+    const PUBLIC_SCANNER_MODE = window.location.pathname === '/' || window.location.pathname === '/scanner';
+    let authToken = null, adminName = null, adminRole = null, adminPermissions = [];
+    let scannerDeviceId = localStorage.getItem('scanner.deviceId');
+    if (!scannerDeviceId) {
+        scannerDeviceId = window.crypto?.randomUUID?.() || `scanner-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+        localStorage.setItem('scanner.deviceId', scannerDeviceId);
+    }
     let html5QrcodeScanner = null, isProcessing = false;
-    let cameraFacingMode = 'user', cameraStarting = false;
-    let flashMode = 'auto', flashEnabled = false, flashSupported = false;
+    let cameraFacingMode = localStorage.getItem('scanner.cameraFacingMode') === 'environment' ? 'environment' : 'user', cameraStarting = false;
+    let flashMode = ['on', 'off', 'auto'].includes(localStorage.getItem('scanner.flashMode')) ? localStorage.getItem('scanner.flashMode') : 'auto', flashEnabled = false, flashSupported = false;
     let autoFlashTimer = null, autoFlashInFlight = false, autoFlashGeneration = 0;
     let autoFlashLastChangedAt = 0;
     const AUTO_FLASH_CHECK_INTERVAL_MS = 2000;
@@ -767,7 +830,6 @@
         ],
     };
     let pendingOrgCreation = null;
-    const ID_ADMIN_USERS = new Set(['cruz', 'comia', 'lorzano']);
     let idStudents = [], activeIdStudent = null, enrollStream = null, capturedFaceImages = [];
 
     const statusDiv = document.getElementById('status-overlay');
@@ -778,6 +840,7 @@
 
     function authHeaders(extra) {
         const h = Object.assign({ 'Authorization': 'Bearer ' + authToken }, extra || {});
+        h['X-Scanner-Device-Id'] = scannerDeviceId;
         if (currentOrgId) h['X-Org-Id'] = currentOrgId;
         h['X-Environment'] = currentEnvironment;
         return h;
@@ -791,10 +854,7 @@
     }
 
     function updateScannerBranding() {
-        const organization = organizations.find((item) => item.id === currentOrgId);
-        const title = /eagle(?:'s|s)?\s+eye/i.test(organization?.name || '')
-            ? "The Eagle's Eye Attendance Scanner"
-            : 'Estrada Attendance Scanner';
+        const title = 'Attendance Scanner';
         const heading = document.getElementById('scanner-title');
         if (heading) heading.textContent = title;
         document.title = title;
@@ -944,7 +1004,7 @@
     // ── AUTH ──
     async function checkLogin(event) {
         if (event) event.preventDefault();
-        const password = document.getElementById('admin-password').value.trim();
+        const password = document.getElementById('admin-password').value;
         const usernameInput = document.getElementById('admin-username');
         const username = usernameInput ? usernameInput.value.trim() : '';
         const errorDiv = document.getElementById('login-error');
@@ -957,17 +1017,18 @@
                 authToken = data.token;
                 adminName = data.adminId || data.name;
                 adminRole = data.role || '';
+                adminPermissions = Array.isArray(data.permissions) ? data.permissions : [];
                 document.getElementById('system-restart-card').style.display = adminRole === 'Owner / Super Admin' ? '' : 'none';
                 document.getElementById('login-overlay').style.display = 'none';
                 document.getElementById('tab-bar').style.display = 'flex';
                 document.getElementById('environment-select').value = currentEnvironment;
                 document.getElementById('tab-gen').style.display = adminName === 'lorzano' ? 'none' : '';
-                document.getElementById('tab-ids').style.display = ID_ADMIN_USERS.has(adminName) ? '' : 'none';
+                document.getElementById('tab-ids').style.display = adminPermissions.includes('*') || adminPermissions.includes('modify_students') || adminPermissions.includes('manage_facial_recognition') ? '' : 'none';
                 await loadOrganizations();
                 await loadAttendanceStudents();
                 switchView('scanner-view');
             } else {
-                errorDiv.innerText = '密码错误，请重试。';
+                errorDiv.innerText = 'Invalid username or password.';
                 errorDiv.style.display = 'block';
             }
         } catch { errorDiv.innerText = '无法连接服务器，请稍后重试。'; errorDiv.style.display = 'block'; }
@@ -975,7 +1036,7 @@
     }
 
     function logout() {
-        authToken = null; adminName = null; adminRole = null; stopScanner();
+        authToken = null; adminName = null; adminRole = null; adminPermissions = []; stopScanner();
         document.getElementById('login-overlay').style.display = 'flex';
         document.getElementById('tab-bar').style.display = 'none';
         document.getElementById('system-restart-card').style.display = 'none';
@@ -1044,6 +1105,7 @@
     }
 
     function switchView(viewId) {
+        if (PUBLIC_SCANNER_MODE && viewId !== 'scanner-view') return;
         document.querySelector('.scanner-card').classList.toggle('settings-mode', viewId === 'settings-view');
         document.querySelectorAll('.view-panel').forEach(p => p.classList.remove('active'));
         document.getElementById(viewId).classList.add('active');
@@ -1615,6 +1677,7 @@
             const data = await res.json();
             if (!res.ok || data.status !== 'success') throw new Error(data.message);
             const p = data.profile;
+            document.getElementById('id-student-gender').value = p.gender || '';
             document.getElementById('id-photo-preview').innerHTML = p.hasSchoolId
                 ? '<img src="/api/students/' + encodeURIComponent(studentId) + '/school-id?t=' + Date.now() + '" style="width:100%;max-height:220px;object-fit:contain;">'
                 : 'No School ID Uploaded';
@@ -1623,6 +1686,23 @@
                 : 'Not enrolled';
         } catch (err) {
             document.getElementById('id-photo-preview').textContent = 'Error: ' + err.message;
+        }
+    }
+
+    async function saveStudentGender() {
+        if (!activeIdStudent) return;
+        try {
+            const res = await fetch('/api/students/' + encodeURIComponent(activeIdStudent) + '/profile', {
+                method: 'PATCH',
+                headers: authHeaders({ 'Content-Type': 'application/json' }),
+                body: JSON.stringify({ gender: document.getElementById('id-student-gender').value }),
+            });
+            const data = await res.json();
+            if (!res.ok || data.status !== 'success') throw new Error(data.message || 'Could not save gender.');
+            showToast('Student gender saved.');
+            await Promise.all([loadAttendanceStudents(), loadIdStudents()]);
+        } catch (err) {
+            showToast('\u274c ' + err.message, true);
         }
     }
 
@@ -1878,6 +1958,11 @@
 
     refreshScanDate();
     setInterval(refreshScanDate, 60000);
+    setInterval(() => {
+        if (authToken && document.getElementById('attendance-view').classList.contains('active')) {
+            loadAttendanceStudents();
+        }
+    }, 60000);
 
     function updateCameraLabel() {
         const label = document.getElementById('camera-label');
@@ -1956,6 +2041,7 @@
     async function handleFlashModeChange(nextMode) {
         if (!['on', 'off', 'auto'].includes(nextMode)) nextMode = 'auto';
         flashMode = nextMode;
+        localStorage.setItem('scanner.flashMode', flashMode);
         if (flashMode === 'auto') {
             startAutoFlash();
             await checkAutoFlash();
@@ -2098,6 +2184,7 @@
     async function toggleCamera() {
         if (cameraStarting) return;
         cameraFacingMode = cameraFacingMode === 'user' ? 'environment' : 'user';
+        localStorage.setItem('scanner.cameraFacingMode', cameraFacingMode);
         await stopScanner();
         await startScanner();
     }
@@ -2286,16 +2373,19 @@
     function switchSubTab(tab) {
         document.getElementById('att-students-panel').style.display = tab === 'students' ? '' : 'none';
         document.getElementById('att-logs-panel').style.display = tab === 'logs' ? '' : 'none';
+        document.getElementById('att-scan-logs-panel').style.display = tab === 'scanlogs' ? '' : 'none';
         document.getElementById('att-repair-panel').style.display = tab === 'repair' ? '' : 'none';
         document.getElementById('stab-students').classList.toggle('active', tab === 'students');
         document.getElementById('stab-logs').classList.toggle('active', tab === 'logs');
+        document.getElementById('stab-scanlogs').classList.toggle('active', tab === 'scanlogs');
         document.getElementById('stab-repair').classList.toggle('active', tab === 'repair');
         if (tab === 'logs') loadOverrideLogs();
+        if (tab === 'scanlogs') loadScanLogs();
     }
 
     async function loadAttendanceStudents() {
         document.getElementById('student-list').innerHTML = '<div class="empty-state">Loading...</div>';
-        ['cnt-present', 'cnt-late', 'cnt-excused', 'cnt-absent', 'cnt-unmarked'].forEach((id) => {
+        ['cnt-present', 'cnt-male-present', 'cnt-female-present', 'cnt-late', 'cnt-excused', 'cnt-absent', 'cnt-unmarked'].forEach((id) => {
             document.getElementById(id).textContent = '—';
         });
         try {
@@ -2305,6 +2395,7 @@
             allStudents = data.students;
             updateSummary(data.stats);
             renderStudentList(allStudents);
+            await loadClassDelivery(data.today);
         } catch (err) {
             allStudents = [];
             selectedStudents = new Set();
@@ -2324,13 +2415,67 @@
                 else if (s.todayMark === 'X') counts['X']++;
                 else counts.unmarked++;
             });
-            stats = { presentCount: counts['/'] + counts['L'], lateCount: counts['L'], excusedCount: counts['E'], absentCount: counts['X'], unmarkedCount: counts.unmarked };
+            const malePresentCount = allStudents.filter((s) => s.todayMark === '/' && ['male', 'm'].includes(String(s.gender || '').trim().toLowerCase())).length;
+            const femalePresentCount = allStudents.filter((s) => s.todayMark === '/' && ['female', 'f'].includes(String(s.gender || '').trim().toLowerCase())).length;
+            stats = { presentCount: counts['/'], malePresentCount, femalePresentCount, lateCount: counts['L'], excusedCount: counts['E'], absentCount: counts['X'], unmarkedCount: counts.unmarked };
         }
         document.getElementById('cnt-present').textContent = stats.presentCount;
+        document.getElementById('cnt-male-present').textContent = stats.malePresentCount ?? 0;
+        document.getElementById('cnt-female-present').textContent = stats.femalePresentCount ?? 0;
         document.getElementById('cnt-late').textContent = stats.lateCount;
         document.getElementById('cnt-excused').textContent = stats.excusedCount;
         document.getElementById('cnt-absent').textContent = stats.absentCount;
         document.getElementById('cnt-unmarked').textContent = stats.unmarkedCount;
+    }
+
+    async function loadClassDelivery(date = null) {
+        const dateInput = document.getElementById('class-delivery-date');
+        if (date && !dateInput.value) dateInput.value = date;
+        const selectedDate = dateInput.value || date;
+        if (!selectedDate) return;
+        const feedback = document.getElementById('class-delivery-feedback');
+        feedback.textContent = 'Loading…';
+        try {
+            const res = await fetch('/api/class-delivery?date=' + encodeURIComponent(selectedDate), {
+                headers: authHeaders(),
+                cache: 'no-store',
+            });
+            const data = await res.json();
+            if (!res.ok || data.status !== 'success') throw new Error(data.message || 'Could not load class status.');
+            document.getElementById('class-delivery-status').value = data.deliveryStatus;
+            document.getElementById('classes-delivered-count').textContent = data.deliveredCount;
+            document.getElementById('classes-no-delivery-count').textContent = data.noClassCount;
+            document.getElementById('classes-pending-count').textContent = data.pendingCount;
+            feedback.textContent = `Status for ${data.date}`;
+        } catch (err) {
+            feedback.textContent = err.message;
+        }
+    }
+
+    async function saveClassDelivery() {
+        const date = document.getElementById('class-delivery-date').value;
+        const status = document.getElementById('class-delivery-status').value;
+        const feedback = document.getElementById('class-delivery-feedback');
+        if (!date) {
+            feedback.textContent = 'Select a date first.';
+            return;
+        }
+        feedback.textContent = 'Saving…';
+        try {
+            const res = await fetch('/api/class-delivery', {
+                method: 'PUT',
+                headers: authHeaders({ 'Content-Type': 'application/json' }),
+                body: JSON.stringify({ date, status }),
+            });
+            const data = await res.json();
+            if (!res.ok || data.status !== 'success') throw new Error(data.message || 'Could not save class status.');
+            feedback.textContent = data.sheetSyncStatus === 'verified'
+                ? 'Saved to database and spreadsheet.'
+                : 'Saved to database; spreadsheet sync failed.';
+            await Promise.all([loadClassDelivery(date), loadAttendanceStudents()]);
+        } catch (err) {
+            feedback.textContent = err.message;
+        }
     }
 
     function renderStudentList(students) {
@@ -2520,6 +2665,7 @@
         const { name, mark, checkoutOnly } = overridePending;
         const timeValue = document.getElementById('ov-timein').value;
         const reason = document.getElementById('ov-reason').value.trim();
+        if (!reason) { showToast('A reason is required for every attendance override.', true); return; }
         const fileInput = document.getElementById('ov-attachment');
         const btn = document.getElementById('ov-confirm');
         btn.disabled = true; btn.textContent = 'Saving...';
@@ -2596,6 +2742,7 @@
         const students = [...selectedStudents];
         const mark = bulkMarkPending;
         const reason = document.getElementById('bulk-reason').value.trim();
+        if (!reason) { showToast('A reason is required for every attendance override.', true); return; }
         const fileInput = document.getElementById('bulk-attachment');
         const file = mark === 'E' && fileInput.files.length ? fileInput.files[0] : null;
         const btn = document.querySelector('#bulk-modal .modal-actions .btn-confirm');
@@ -2680,6 +2827,46 @@
         } catch { document.getElementById('log-tbody').innerHTML = '<tr><td colspan="6" class="empty-state">Error loading logs.</td></tr>'; }
     }
 
+    async function loadScanLogs() {
+        const params = new URLSearchParams();
+        const filters = {
+            student: document.getElementById('scan-log-student').value.trim(),
+            date: document.getElementById('scan-log-date').value,
+            administrator: document.getElementById('scan-log-admin').value.trim(),
+            actionType: document.getElementById('scan-log-action').value,
+            status: document.getElementById('scan-log-status').value,
+        };
+        Object.entries(filters).forEach(([key, value]) => { if (value) params.set(key, value); });
+        const tbody = document.getElementById('scan-log-tbody');
+        try {
+            const res = await fetch('/api/scan-logs?' + params.toString(), { headers: authHeaders(), cache: 'no-store' });
+            const data = await res.json();
+            if (!res.ok || data.status !== 'success') throw new Error(data.message || 'Could not load scan logs.');
+            if (!data.logs.length) {
+                tbody.innerHTML = '<tr><td colspan="7" class="empty-state">No scan or override events found.</td></tr>';
+                return;
+            }
+            tbody.innerHTML = data.logs.map((log) => {
+                const timestamp = new Date(log.timestamp).toLocaleString('en-PH', {
+                    month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit', hour12: true,
+                });
+                const oldStatus = log.previousStatus || '—';
+                const newStatus = log.newStatus || log.statusText || '—';
+                return `<tr>
+                    <td>${escHtml(timestamp)}</td>
+                    <td>${escHtml(log.actionType || log.method || 'Scan')}</td>
+                    <td>${escHtml(log.name || log.studentId || '')}</td>
+                    <td>${escHtml(oldStatus)}</td>
+                    <td>${escHtml(newStatus)}</td>
+                    <td>${escHtml(log.administrator || log.moderator || '—')}</td>
+                    <td>${escHtml(log.reason || '—')}</td>
+                </tr>`;
+            }).join('');
+        } catch (err) {
+            tbody.innerHTML = `<tr><td colspan="7" class="empty-state">${escHtml(err.message)}</td></tr>`;
+        }
+    }
+
     // ── UTILS ──
     function closeModal(id) { document.getElementById(id).classList.remove('open'); }
 
@@ -2734,7 +2921,28 @@
         fixBtn.disabled = false; fixBtn.textContent = '&#128295; Fix All Now';
     }
 
-        document.getElementById('admin-password').addEventListener('keypress', e => { if (e.key === 'Enter') checkLogin(); });
+        async function initializePublicScanner() {
+            document.body.classList.add('public-scanner-mode');
+            currentEnvironment = 'production';
+            document.getElementById('tab-bar').style.display = 'none';
+            document.getElementById('login-overlay').style.display = 'none';
+            document.getElementById('status-overlay').textContent = 'Connecting to attendance service…';
+            try {
+                const response = await fetch('/api/scanner/session', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+                const data = await response.json();
+                if (!response.ok || data.status !== 'success') throw new Error(data.message || 'Could not establish scanner session.');
+                authToken = data.token;
+                currentOrgId = data.organizationId;
+                currentEnvironment = data.environment;
+                switchView('scanner-view');
+            } catch (err) {
+                document.getElementById('status-overlay').textContent = 'Scanner connection failed: ' + err.message + ' Reload to retry.';
+                document.getElementById('status-overlay').className = 'status-error';
+            }
+        }
+
+        if (PUBLIC_SCANNER_MODE) initializePublicScanner();
+        else document.getElementById('admin-password').addEventListener('keypress', e => { if (e.key === 'Enter') checkLogin(); });
 </script>
 </body>
 </html>

@@ -22,22 +22,24 @@ A QR code-based student attendance tracker using Node.js, MongoDB Atlas, and Goo
 |---|---|---|
 | `MONGODB_URI` | ✅ | MongoDB Atlas connection string |
 | `DB_NAME` | optional | Database name (default: `attendance_system`) |
-| `JWT_SECRET` | optional | JWT signing secret |
-| `ADMIN_USERS` | optional | Comma-separated admin last names (default: `cruz,lorzano,comia`) |
-| `PORT` | optional | HTTP port (default: `8080`) |
-| `DATABASE_URL` | required on Replit Autoscale | Replit PostgreSQL connection string used to elect one Telegram long-polling instance (`Database_URL` is also accepted). |
+| `JWT_SECRET` | ✅ | Strong JWT signing secret |
+| `ADMIN_USERNAME` | for bootstrap login | Initial administrator username; configure with `ADMIN_PASSWORD` |
+| `ADMIN_PASSWORD` | for bootstrap login | Initial administrator password; store as a Render secret |
+| `GOOGLE_CREDENTIALS_JSON` | optional | Google service-account JSON for Render-hosted Sheets integration |
+| `PORT` | optional | HTTP port provided by Render (local default: `5000`) |
+| `DATABASE_URL` | optional | Legacy PostgreSQL connection used to elect one Telegram long-polling instance (`Database_URL` is also accepted). |
 | `TELEGRAM_BOT_TOKEN` | optional | Telegram BotFather token. Required for Telegram polling and notifications. |
 | `TELEGRAM_CHAT_ID` | optional | Default Telegram notification chat ID. |
 | `DISCORD_BOT_TOKEN` | optional | Discord bot token. Required for Discord bot notifications and commands. |
 | `DISCORD_CHANNEL_ID` | optional | Discord text-channel ID for bot notifications. |
 | `DISCORD_GUILD_NAME` | optional | Target server name when `DISCORD_CHANNEL_ID` is not set. |
 
-Set these values in Replit Secrets for both the development app and the published deployment. The Settings > Discord Bot and Settings > Telegram Bot panels can check/reconnect the integrations; never paste bot tokens into organization settings or chat.
+Set deployment values in the Render environment. The Settings > Discord Bot and Settings > Telegram Bot panels can check/reconnect the integrations; never paste bot tokens into organization settings or chat.
 
 ## Files
 - `index.js` — Main Express server + all API routes
 - `public/index.html` — Frontend (QR scanner + generator)
-- `credentials.json` — Google Service Account key (keep private)
+- `credentials.json` — optional local Google Service Account key (keep private; use `GOOGLE_CREDENTIALS_JSON` on Render)
 - `ecosystem.config.js` — PM2 config for production
 - `setup.bat` — Windows VPS one-click setup script
 
@@ -61,6 +63,6 @@ The service account (`credentials.json`) must be **shared as an Editor** on the 
 - Go to the sheet → Share → add the service account email as Editor
 
 ## Admin Login
-Log in using your last name (must be in `ADMIN_USERS` list). Default allowed names: `cruz`, `lorzano`, `comia`.
+Configure a unique `ADMIN_USERNAME` and strong `ADMIN_PASSWORD` in Render's environment to bootstrap the owner account. Additional administrators are managed in the protected Admin interface. There are no default or hardcoded administrator passwords.
 
 ## User Preferences

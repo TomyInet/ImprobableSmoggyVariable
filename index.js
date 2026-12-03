@@ -43,9 +43,15 @@ dotenv.config({ path: path.join(__dirname, '.env'), override: false });
 console.log('STARTUP:', 'cwd', process.cwd(), '__dirname', __dirname, 'MONGODB_URI set?', !!process.env.MONGODB_URI);
 
 const app = express();
+app.set('trust proxy', 1);
 app.use(express.json());
 app.use(cors());
-app.use(express.static(path.join(__dirname, 'public')));
+const PUBLIC_DIR = path.join(__dirname, 'public');
+const PUBLIC_APP_FILE = path.join(PUBLIC_DIR, 'index.html');
+app.use(express.static(PUBLIC_DIR, { index: false }));
+app.get(['/', '/scanner'], (req, res) => res.sendFile(PUBLIC_APP_FILE));
+app.get('/admin', (req, res) => res.sendFile(PUBLIC_APP_FILE));
+app.get('/index.html', (req, res) => res.redirect(302, '/admin'));
 const SERVER_INSTANCE_ID = crypto.randomUUID();
 const APP_RESTART_EXIT_CODE = 75;
 let appRestartRequested = false;
@@ -56,10 +62,11 @@ const REPLIT_DATABASE_URL = process.env.DATABASE_URL
     || process.env.REPLIT_DATABASE_URL
     || process.env.REPLIT_DB_URL;
 const DB_NAME = process.env.DB_NAME || 'attendance_system';
-const JWT_SECRET = (process.env.JWT_SECRET || '').trim() || 'replace_this_secret_in_production';
+const configuredJwtSecret = (process.env.JWT_SECRET || '').trim();
+const JWT_SECRET = configuredJwtSecret || crypto.randomBytes(64).toString('hex');
 const JWT_ALGORITHM = 'HS256';
-if (!process.env.JWT_SECRET || !process.env.JWT_SECRET.trim()) {
-    console.warn('JWT_SECRET is not configured; using a development fallback. Set JWT_SECRET in Render and restart after login.');
+if (!configuredJwtSecret) {
+    console.warn('JWT_SECRET is not configured; sessions will be invalidated after each restart. Set JWT_SECRET in Render.');
 }
 const DB_ENABLED = !!MONGODB_URI && !MONGODB_URI.includes('YOUR_PASSWORD') && !MONGODB_URI.includes('YOUR_NEW_SECURE_PASSWORD');
 let dbReady = false;
@@ -88,24 +95,10 @@ app.get('/health', (req, res) => {
         dirname: __dirname,
     });
 });
-const ADMIN_USERS = (process.env.ADMIN_USERS || 'cruz,lorzano,comia')
-    .split(',')
-    .map((username) => username.trim().toLowerCase())
-    .filter(Boolean);
-
-const ADMIN_PASSWORDS = {
-    'cruz': 'cruz',
-    'comia': 'comia',
-    'lorzano': 'lorzano',
-    'testadmin': 'TESTADMIN',
-};
-
-const ADMIN_CREDENTIALS = {
-    'cruz': { password: 'cruz', spreadsheetId: null },
-    'comia': { password: 'comia', spreadsheetId: null },
-    'lorzano': { password: 'lorzano', spreadsheetId: null },
-    'testadmin': { password: 'TESTADMIN', spreadsheetId: 'TEST' },
-};
+const BOOTSTRAP_ADMIN_USERNAME = String(process.env.ADMIN_USERNAME || '').trim().toLowerCase();
+const BOOTSTRAP_ADMIN_PASSWORD_HASH = BOOTSTRAP_ADMIN_USERNAME && process.env.ADMIN_PASSWORD
+    ? crypto.scryptSync(process.env.ADMIN_PASSWORD, BOOTSTRAP_ADMIN_USERNAME, 64)
+    : null;
 
 const PRIMARY_SPREADSHEET_ID = process.env.SPREADSHEET_ID || '1nAHAZDbqU6dXj7-qCjNWsy4yfKBgRRqJM5bfJwmI0Mw';
 const CREDENTIALS_FILE = path.join(__dirname, 'credentials.json');
@@ -120,10 +113,7 @@ const TEST_SHEETS = (process.env.TEST_SHEETS || 'Attendance boys,Attendance girl
     .filter(Boolean)
     .map((name) => ({ name }));
 
-function getSpreadsheetIdForAdmin(adminId) {
-    const creds = ADMIN_CREDENTIALS[adminId.toLowerCase()];
-    if (!creds) return PRIMARY_SPREADSHEET_ID;
-    if (creds.spreadsheetId === 'TEST') return TEST_SPREADSHEET_ID;
+function getSpreadsheetIdForAdmin() {
     return PRIMARY_SPREADSHEET_ID;
 }
 const STATIC_SPREADSHEET_TARGETS = [
@@ -152,14 +142,19 @@ function orgToTarget(org) {
 // Full list of every organization (built-in + user-created), used for the
 // org switcher UI and resolving `X-Org-Id` headers.
 let ALL_ORG_META = [];
+function isExcludedOrganization(organization) {
+    return String(organization.name || '').toLowerCase().replace(/[^a-z]/g, '').startsWith('eagleseye');
+}
+
 async function refreshDynamicOrgTargets() {
     if (!DB_ENABLED || !OrganizationModel) return;
     try {
         const orgs = await OrganizationModel.find({}).lean();
+        const availableOrgs = orgs.filter((organization) => !isExcludedOrganization(organization));
         // Built-in orgs (Production/Test) are already covered by STATIC_SPREADSHEET_TARGETS;
         // only user-created orgs need to be merged in dynamically for Sheets I/O.
-        DYNAMIC_ORG_TARGETS = orgs.filter((o) => !o.builtIn && o.spreadsheetId && (o.boysSheet || o.girlsSheet)).map(orgToTarget);
-        ALL_ORG_META = orgs.map((o) => ({
+        DYNAMIC_ORG_TARGETS = availableOrgs.filter((o) => !o.builtIn && o.spreadsheetId && (o.boysSheet || o.girlsSheet)).map(orgToTarget);
+        ALL_ORG_META = availableOrgs.map((o) => ({
             orgId: String(o._id),
             name: o.name,
             spreadsheetId: o.spreadsheetId,
@@ -221,7 +216,7 @@ function getAdminSpreadsheetTargets(adminSpreadsheetId) {
 }
 const SCAN_LOG_SHEET = 'SCAN LOGS';
 const ATTENDANCE_START_COLUMN = 3; // C
-const ATTENDANCE_END_COLUMN = 120; // AG
+const ATTENDANCE_END_COLUMN = 33; // AG (31 days, C through AG)
 const ROW_START = 9;
 
 function createNoopCollection() {
@@ -257,6 +252,7 @@ let rosterCollection = createNoopCollection();
 let scanLogCollection = createNoopCollection();
 let attendanceCollection = createNoopCollection();
 let overrideLogCollection = createNoopCollection();
+let classDeliveryCollection = createNoopCollection();
 let overrideApprovalCollection = createNoopCollection();
 let notificationFailureCollection = createNoopCollection();
 let faceRecognitionLogCollection = createNoopCollection();
@@ -268,7 +264,7 @@ const dailySummaryTimers = new Map();
 let lastAbsenceCutoffRun = '';
 
 if (!DB_ENABLED) {
-    rosterCollection = scanLogCollection = attendanceCollection = overrideLogCollection = overrideApprovalCollection = notificationFailureCollection = faceRecognitionLogCollection = telegramDiscoveredGroupCollection = telegramConnectChallengeCollection = createNoopCollection();
+    rosterCollection = scanLogCollection = attendanceCollection = overrideLogCollection = classDeliveryCollection = overrideApprovalCollection = notificationFailureCollection = faceRecognitionLogCollection = telegramDiscoveredGroupCollection = telegramConnectChallengeCollection = createNoopCollection();
 }
 
 // ─── ORGANIZATIONS (multi-tenant isolation) ─────────────────────────────────
@@ -514,11 +510,8 @@ const studentProfileSchema = new mongoose.Schema({
 studentProfileSchema.index({ orgId: 1, studentId: 1 }, { unique: true });
 let StudentProfileModel = null;
 
-// Only these administrators may manage School ID images and facial profiles.
-const ID_ADMIN_USERS = new Set(['cruz', 'comia', 'lorzano']);
 function requireIdAdmin(req, res, next) {
-    const username = (req.admin && req.admin.username || '').toLowerCase();
-    if (!ID_ADMIN_USERS.has(username) && !hasPermission(req, 'manage_facial_recognition')) {
+    if (!hasPermission(req, 'manage_facial_recognition')) {
         return res.status(403).json({ status: 'error', message: 'Missing permission: manage_facial_recognition' });
     }
     return next();
@@ -569,6 +562,7 @@ async function connectDb() {
     scanLogCollection = db.collection('Scan Logs');
     attendanceCollection = db.collection('Attendance');
     overrideLogCollection = db.collection('Override Logs');
+    classDeliveryCollection = db.collection('Class Delivery');
     overrideApprovalCollection = db.collection('Attendance Override Requests');
     notificationFailureCollection = db.collection('Notification Failures');
     faceRecognitionLogCollection = db.collection('Face Recognition Logs');
@@ -601,6 +595,8 @@ async function connectDb() {
         scanLogCollection.createIndex({ studentId: 1, timestamp: 1 }),
         overrideLogCollection.createIndex({ timestamp: -1 }),
         overrideLogCollection.createIndex({ studentId: 1, timestamp: -1 }),
+        classDeliveryCollection.createIndex({ spreadsheetId: 1, environment: 1, date: 1 }, { unique: true }),
+        classDeliveryCollection.createIndex({ orgId: 1, environment: 1, date: 1 }),
         overrideApprovalCollection.createIndex({ status: 1, expiresAt: 1 }),
         overrideApprovalCollection.createIndex({ requesterUsername: 1, createdAt: -1 }),
         faceRecognitionLogCollection.createIndex({ orgId: 1, timestamp: -1 }),
@@ -2468,7 +2464,72 @@ function columnNumberToLetter(number) {
     return letter;
 }
 
-function requireAuth(req, res, next) {
+const CLASS_DELIVERY_STATUSES = new Set(['Class Delivered', 'No Class', 'Pending']);
+const ATTENDANCE_SUMMARY_MARKS = ['/', 'L', 'X', 'E'];
+
+function isValidISODate(value) {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+    const parsed = new Date(`${value}T00:00:00.000Z`);
+    return !Number.isNaN(parsed.getTime()) && parsed.toISOString().slice(0, 10) === value;
+}
+
+async function syncStudentAttendanceSummaryToSheet(studentId, spreadsheetId, environment = 'production') {
+    if (!googleCredentials && !googleCredentialsFile) return;
+    const roster = rosterCache[spreadsheetId]?.data;
+    const sheetEntry = roster && [...roster.values()].find((entry) => entry.studentId === studentId || entry.studentName === studentId);
+    if (!sheetEntry) return;
+    const record = await findAttendanceRecord(studentId, spreadsheetId, environment);
+    const month = getTodayDateString().slice(0, 7);
+    const totals = Object.fromEntries(ATTENDANCE_SUMMARY_MARKS.map((mark) => [mark, 0]));
+    for (const entry of record?.attendanceHistory || []) {
+        if (String(entry.date || '').startsWith(`${month}-`) && Object.hasOwn(totals, entry.mark)) {
+            totals[entry.mark]++;
+        }
+    }
+    await sheetsService.spreadsheets.values.update({
+        spreadsheetId,
+        range: `${sheetEntry.sheetName}!AH${sheetEntry.rowNumber}:AK${sheetEntry.rowNumber}`,
+        valueInputOption: 'RAW',
+        resource: { values: [[totals['/'], totals.L, totals.X, totals.E]] },
+    });
+}
+
+async function syncClassDeliveryMonthToSheets(spreadsheetId, environment, month) {
+    if (!googleCredentials && !googleCredentialsFile) {
+        throw new Error('Google Sheets credentials are not configured. Add GOOGLE_CREDENTIALS_JSON in Render.');
+    }
+    const [year, monthNumber] = month.split('-').map(Number);
+    const daysInMonth = new Date(Date.UTC(year, monthNumber, 0)).getUTCDate();
+    const firstDate = `${month}-01`;
+    const nextMonth = monthNumber === 12
+        ? `${year + 1}-01-01`
+        : `${year}-${String(monthNumber + 1).padStart(2, '0')}-01`;
+    const records = await classDeliveryCollection.find({
+        spreadsheetId,
+        environment,
+        date: { $gte: firstDate, $lt: nextMonth },
+    }).toArray();
+    const statuses = Array(daysInMonth).fill('Pending');
+    for (const record of records) {
+        const day = Number(String(record.date).slice(-2));
+        if (day >= 1 && day <= daysInMonth && CLASS_DELIVERY_STATUSES.has(record.status)) {
+            statuses[day - 1] = record.status;
+        }
+    }
+    const values = [Array.from({ length: 31 }, (_, index) => statuses[index] || '')];
+    const target = getTargetForSpreadsheet(spreadsheetId);
+    if (!target || target.spreadsheetId !== spreadsheetId) {
+        throw new Error('No spreadsheet is configured for this organization.');
+    }
+    await Promise.all(target.sheets.map((sheet) => sheetsService.spreadsheets.values.update({
+        spreadsheetId,
+        range: `${sheet.name}!C5:AG5`,
+        valueInputOption: 'RAW',
+        resource: { values },
+    })));
+}
+
+function authenticateRequest(req, res, next, allowScanner) {
     const authHeader = req.headers.authorization || '';
     const token = String(authHeader).trim().match(/^Bearer\s+([^\s]+)$/i)?.[1];
     if (!token) {
@@ -2477,6 +2538,9 @@ function requireAuth(req, res, next) {
 
     try {
         const payload = jwt.verify(token, JWT_SECRET, { algorithms: [JWT_ALGORITHM] });
+        if (payload.tokenType === 'scanner' && !allowScanner) {
+            return res.status(403).json({ status: 'error', message: 'A public scanner session cannot access administrator functions.' });
+        }
         req.admin = payload;
         const requestedOrgId = String(req.headers['x-org-id'] || '').trim();
         const organisationSelectionExempt = req.path === '/api/organizations' || req.path === '/api/auth/status';
@@ -2504,6 +2568,14 @@ function requireAuth(req, res, next) {
         }
         return res.status(401).json({ status: 'error', message: 'Invalid token' });
     }
+}
+
+function requireAuth(req, res, next) {
+    return authenticateRequest(req, res, next, false);
+}
+
+function requireScannerOrAdminAuth(req, res, next) {
+    return authenticateRequest(req, res, next, true);
 }
 
 function hasPermission(req, permission) {
@@ -2857,6 +2929,11 @@ async function recordAttendanceInSystem({
         },
         { upsert: true },
     );
+    try {
+        await syncStudentAttendanceSummaryToSheet(studentId, spreadsheetId, environment);
+    } catch (err) {
+        console.error(`Attendance summary sheet sync failed for ${studentName}:`, err.message);
+    }
 }
 
 async function removeAttendanceFromSystem(studentId, spreadsheetId, date, environment = 'production') {
@@ -2870,6 +2947,11 @@ async function removeAttendanceFromSystem(studentId, spreadsheetId, date, enviro
             },
         },
     );
+    try {
+        await syncStudentAttendanceSummaryToSheet(studentId, spreadsheetId, environment);
+    } catch (err) {
+        console.error(`Attendance summary sheet sync failed for ${studentId}:`, err.message);
+    }
 }
 
 async function clearAttendanceDateFromSystem(studentId, spreadsheetId, date, environment = 'production') {
@@ -2885,6 +2967,11 @@ async function clearAttendanceDateFromSystem(studentId, spreadsheetId, date, env
             },
         },
     );
+    try {
+        await syncStudentAttendanceSummaryToSheet(studentId, spreadsheetId, environment);
+    } catch (err) {
+        console.error(`Attendance summary sheet sync failed for ${studentId}:`, err.message);
+    }
 }
 
 async function updateAttendanceMarkFromSheet(studentId, spreadsheetId, entryDate, date, mark, environment = 'production') {
@@ -2902,6 +2989,11 @@ async function updateAttendanceMarkFromSheet(studentId, spreadsheetId, entryDate
         },
         { arrayFilters: [{ 'entry.date': entryDate }] },
     );
+    try {
+        await syncStudentAttendanceSummaryToSheet(studentId, spreadsheetId, environment);
+    } catch (err) {
+        console.error(`Attendance summary sheet sync failed for ${studentId}:`, err.message);
+    }
 }
 
 async function updateAttendanceSheetSync(studentId, spreadsheetId, status, checkedAt = new Date(), environment = 'production') {
@@ -2967,9 +3059,9 @@ async function readTodaySheetMarks(spreadsheetId, todaySheet) {
     return marks;
 }
 
-// Google Sheets is the source of truth for the current day's marks. MongoDB
-// mirrors verified sheet values, but must never write stale marks back into a
-// blank or differently marked sheet cell during a dashboard refresh.
+// MongoDB owns attendance state. Google Sheets is read only to import marks
+// from deployments predating Mongo persistence; after that, Mongo values win
+// and are projected back into the corresponding date cells.
 async function reconcileAttendanceForOrg(spreadsheetId, orgId = null, environment = 'production') {
     const scopedSpreadsheetId = attendanceScope(spreadsheetId);
     await loadRosterIntoCache(spreadsheetId);
@@ -2977,7 +3069,6 @@ async function reconcileAttendanceForOrg(spreadsheetId, orgId = null, environmen
     const allStudents = [...((rosterCache[cacheKey] && rosterCache[cacheKey].data.values()) || [])];
     const today = getTodayDateString();
     const legacyToday = getLegacyTodayDateString();
-    const todaySheet = getTodaySheetLabel();
     const records = await attendanceCollection.find({
         spreadsheetId: scopedSpreadsheetId,
         environment,
@@ -2998,36 +3089,48 @@ async function reconcileAttendanceForOrg(spreadsheetId, orgId = null, environmen
     const result = new Map();
     let sheetMarks;
     try {
-        sheetMarks = await readTodaySheetMarks(spreadsheetId, todaySheet);
+        sheetMarks = await readTodaySheetMarks(spreadsheetId, getTodaySheetLabel());
     } catch (err) {
         console.error(`Attendance Sheets reconciliation read failed for ${scopedSpreadsheetId}:`, err.message);
-        for (const student of allStudents) {
-            result.set(student.studentName.toLowerCase(), { mark: null, sheetSyncStatus: 'unavailable' });
-        }
-        return { students: allStudents, marks: result, sheetAvailable: false };
+        sheetMarks = null;
     }
 
     for (const student of allStudents) {
         const key = student.studentName.toLowerCase();
         const systemEntry = recordMap.get(key);
-        const sheetState = sheetMarks.get(key);
         const systemMark = systemEntry?.entry?.mark;
-        const sheetMark = sheetState?.mark || null;
-        const validSheetMark = ALLOWED_MARKS.includes(sheetMark) ? sheetMark : null;
+        const validSystemMark = ALLOWED_MARKS.includes(systemMark) ? systemMark : null;
+        const sheetMark = sheetMarks?.get(key)?.mark || null;
+        let sheetSyncStatus = systemEntry?.record?.sheetSyncStatus || (sheetMarks ? 'verified' : 'unavailable');
 
-        if (systemEntry && systemMark !== validSheetMark) {
-            if (validSheetMark) {
-                await updateAttendanceMarkFromSheet(
-                    student.studentName, scopedSpreadsheetId, systemEntry.entry.date, today, validSheetMark, environment,
-                );
-            } else {
-                await clearAttendanceDateFromSystem(student.studentName, scopedSpreadsheetId, systemEntry.entry.date, environment);
-            }
-        } else if (systemEntry && systemEntry.entry.date !== today && validSheetMark) {
+        if (systemEntry && systemEntry.entry.date !== today) {
             await updateAttendanceMarkFromSheet(
-                student.studentName, scopedSpreadsheetId, systemEntry.entry.date, today, validSheetMark, environment,
+                student.studentName,
+                scopedSpreadsheetId,
+                systemEntry.entry.date,
+                today,
+                validSystemMark,
+                environment,
             );
-        } else if (validSheetMark && !systemEntry) {
+        }
+
+        if (systemEntry && sheetMarks && sheetMark !== validSystemMark) {
+            try {
+                if (validSystemMark) {
+                    await ensureAttendanceSheetMark(student, getTodaySheetLabel(), validSystemMark);
+                } else {
+                    await clearAttendanceCell(student.sheetName, student.rowNumber, getTodaySheetLabel(), scopedSpreadsheetId);
+                }
+                sheetSyncStatus = 'verified';
+                await updateAttendanceSheetSync(student.studentName, scopedSpreadsheetId, 'verified', new Date(), environment);
+            } catch (err) {
+                sheetSyncStatus = 'failed';
+                console.error(`MongoDB-to-Sheets attendance sync failed for ${student.studentName}:`, err.message);
+                await updateAttendanceSheetSync(student.studentName, scopedSpreadsheetId, 'failed', new Date(), environment);
+            }
+        } else if (!systemEntry && sheetMark && sheetMarks) {
+            // One-time compatibility import for a mark that predates MongoDB
+            // persistence. Subsequent reads always prefer the MongoDB record.
             await recordAttendanceInSystem({
                 studentId: student.studentName,
                 studentName: student.studentName,
@@ -3036,73 +3139,119 @@ async function reconcileAttendanceForOrg(spreadsheetId, orgId = null, environmen
                 environment,
                 date: today,
                 mark: sheetMark,
-                method: 'Google Sheets Reconciliation',
-                source: 'Google Sheets',
+                method: 'Legacy Google Sheets Import',
+                source: 'Legacy Google Sheets Import',
                 sheetSyncStatus: 'verified',
             });
-        } else if (systemEntry) {
-            await updateAttendanceSheetSync(student.studentName, scopedSpreadsheetId, 'verified', new Date(), environment);
+            result.set(key, { student, mark: sheetMark, sheetSyncStatus: 'verified' });
+            continue;
         }
 
-        result.set(key, { mark: validSheetMark, sheetSyncStatus: 'verified' });
+        result.set(key, { student, mark: validSystemMark, sheetSyncStatus });
     }
-    return { students: allStudents, marks: result, sheetAvailable: true };
+    return { students: allStudents, marks: result, sheetAvailable: !!sheetMarks };
 }
+
+const scannerSessionAttempts = new Map();
+app.post('/api/scanner/session', (req, res) => {
+    const now = Date.now();
+    const address = req.ip || req.socket.remoteAddress || 'unknown';
+    const previous = scannerSessionAttempts.get(address);
+    const attempt = previous && now - previous.windowStartedAt < 60000
+        ? previous
+        : { windowStartedAt: now, count: 0 };
+    if (attempt.count >= 60) {
+        return res.status(429).json({ status: 'error', message: 'Too many scanner session requests. Please retry shortly.' });
+    }
+    attempt.count++;
+    scannerSessionAttempts.set(address, attempt);
+    if (scannerSessionAttempts.size > 10000) {
+        for (const [key, value] of scannerSessionAttempts) {
+            if (now - value.windowStartedAt >= 60000) scannerSessionAttempts.delete(key);
+        }
+    }
+
+    const primaryOrg = ALL_ORG_META.find((organization) => organization.spreadsheetId === PRIMARY_SPREADSHEET_ID);
+    const organizationId = primaryOrg?.orgId || PRIMARY_SPREADSHEET_ID;
+    const token = jwt.sign({
+        tokenType: 'scanner',
+        username: 'public-scanner',
+        role: 'Public Scanner',
+        spreadsheetId: PRIMARY_SPREADSHEET_ID,
+        organisationIds: [organizationId],
+        environmentAccess: ['production'],
+        permissions: ['modify_attendance'],
+    }, JWT_SECRET, { algorithm: JWT_ALGORITHM, expiresIn: '1h' });
+    return res.json({ status: 'success', token, organizationId, environment: 'production' });
+});
 
 app.post('/api/auth/login', (req, res) => {
     const { username, password } = req.body || {};
-    if (!password) {
-        return res.status(400).json({ status: 'error', message: 'Password is required' });
-    }
-
-    let adminId = null;
-    for (const [id, creds] of Object.entries(ADMIN_CREDENTIALS)) {
-        if (creds.password === password) {
-            adminId = id;
-            break;
-        }
+    const normalizedUsername = String(username || '').trim().toLowerCase();
+    if (!normalizedUsername || typeof password !== 'string' || !password) {
+        return res.status(400).json({ status: 'error', message: 'Username and password are required.' });
     }
 
     const completeLogin = (identity) => {
-        const spreadsheetId = getSpreadsheetIdForAdmin(identity.username);
+        const spreadsheetId = getSpreadsheetIdForAdmin();
+        const permissions = Array.isArray(identity.permissions) ? identity.permissions : [];
         const token = jwt.sign({
             adminId: identity.username.toLowerCase(),
             username: identity.username.toLowerCase(),
             name: identity.name || identity.username,
-            role: identity.role || 'Owner / Super Admin',
+            role: identity.role || 'Administrator',
             spreadsheetId,
-            organisationIds: identity.organisationIds || ['*'],
-            environmentAccess: identity.environmentAccess || ['*'],
-            permissions: identity.permissions || ['*'],
+            organisationIds: Array.isArray(identity.organisationIds) ? identity.organisationIds : [],
+            environmentAccess: Array.isArray(identity.environmentAccess) ? identity.environmentAccess : [],
+            permissions,
         }, JWT_SECRET, { algorithm: JWT_ALGORITHM, expiresIn: '8h' });
-        return res.json({ status: 'success', token, adminId: identity.username, name: identity.name || identity.username, role: identity.role });
+        return res.json({
+            status: 'success',
+            token,
+            adminId: identity.username,
+            name: identity.name || identity.username,
+            role: identity.role || 'Administrator',
+            permissions,
+        });
     };
 
-    if (adminId) return completeLogin({ username: adminId, name: adminId, role: 'Owner / Super Admin' });
-    if (AdminModel) {
-        const query = username ? { username: String(username).trim().toLowerCase(), enabled: true } : { enabled: true };
-        return AdminModel.find(query).lean()
-            .then((admins) => {
-                const matchingAdmin = (admins || []).find((admin) => {
-                    if (!admin || !admin.passwordHash || !admin.username) return false;
-                    try {
-                        return crypto.scryptSync(password, admin.username, 64).equals(Buffer.from(admin.passwordHash, 'hex'));
-                    } catch (err) {
-                        console.error('administrator hash check error:', err.message);
-                        return false;
-                    }
-                });
-                if (!matchingAdmin) {
-                    return res.status(401).json({ status: 'error', message: 'Invalid credentials' });
-                }
-                return completeLogin(matchingAdmin);
-            })
-            .catch((err) => {
-                console.error('administrator login error:', err.message);
-                return res.status(500).json({ status: 'error', message: 'Unable to authenticate administrator.' });
+    const passwordMatchesHash = (storedHash, salt) => {
+        try {
+            const expected = Buffer.from(String(storedHash || ''), 'hex');
+            const actual = crypto.scryptSync(password, salt, 64);
+            return expected.length === actual.length && crypto.timingSafeEqual(actual, expected);
+        } catch (err) {
+            console.error('administrator hash check error:', err.message);
+            return false;
+        }
+    };
+
+    if (normalizedUsername === BOOTSTRAP_ADMIN_USERNAME && BOOTSTRAP_ADMIN_PASSWORD_HASH) {
+        if (passwordMatchesHash(BOOTSTRAP_ADMIN_PASSWORD_HASH.toString('hex'), normalizedUsername)) {
+            return completeLogin({
+                username: normalizedUsername,
+                role: 'Owner / Super Admin',
+                organisationIds: ['*'],
+                environmentAccess: ['*'],
+                permissions: ['*'],
             });
+        }
+        return res.status(401).json({ status: 'error', message: 'Invalid credentials' });
     }
-    return res.status(401).json({ status: 'error', message: 'Invalid credentials' });
+    if (!dbReady || !AdminModel) {
+        return res.status(503).json({ status: 'error', message: 'Administrator database is temporarily unavailable.' });
+    }
+    return AdminModel.findOne({ username: normalizedUsername, enabled: true }).lean()
+        .then((admin) => {
+            if (!admin || !passwordMatchesHash(admin.passwordHash, normalizedUsername)) {
+                return res.status(401).json({ status: 'error', message: 'Invalid credentials' });
+            }
+            return completeLogin(admin);
+        })
+        .catch((err) => {
+            console.error('administrator login error:', err.message);
+            return res.status(500).json({ status: 'error', message: 'Unable to authenticate administrator.' });
+        });
 });
 
 app.get('/api/auth/status', requireAuth, (req, res) => {
@@ -3731,9 +3880,10 @@ app.get('/api/organizations', requireAuth, async (req, res) => {
             ? { _id: { $in: req.admin.organisationIds } }
             : {};
         const orgs = await OrganizationModel.find(accessFilter).sort({ builtIn: -1, createdAt: 1 }).lean();
+        const availableOrgs = orgs.filter((organization) => !isExcludedOrganization(organization));
         return res.json({
             status: 'success',
-            organizations: orgs.map((o) => ({
+            organizations: availableOrgs.map((o) => ({
                 id: String(o._id),
                 name: o.name,
                 spreadsheetId: o.spreadsheetId,
@@ -4074,7 +4224,7 @@ app.get('/api/students/profiles', requireAuth, async (req, res) => {
                 lastUpdated: p?.lastUpdated || null,
             };
         });
-        return res.json({ status: 'success', students: merged, canManageIds: ID_ADMIN_USERS.has((req.admin.username || '').toLowerCase()) });
+        return res.json({ status: 'success', students: merged, canManageIds: hasPermission(req, 'manage_facial_recognition') });
     } catch (err) {
         console.error('students/profiles error:', err);
         return res.status(500).json({ status: 'error', message: err.message });
@@ -4104,10 +4254,46 @@ app.get('/api/students/:studentId/profile', requireAuth, async (req, res) => {
                 lastUpdated: profile?.lastUpdated || null,
             },
             attendanceHistory: history ? (history.attendanceHistory || []) : [],
-            canManageIds: ID_ADMIN_USERS.has((req.admin.username || '').toLowerCase()),
+            canManageIds: hasPermission(req, 'manage_facial_recognition'),
         });
     } catch (err) {
         return res.status(500).json({ status: 'error', message: err.message });
+    }
+});
+
+app.patch('/api/students/:studentId/profile', requireAuth, requirePermission('modify_students'), async (req, res) => {
+    if (!DB_ENABLED || !StudentProfileModel) {
+        return res.status(503).json({ status: 'error', message: 'Student profiles require MongoDB.' });
+    }
+    const genderValue = typeof req.body?.gender === 'string' ? req.body.gender.trim() : '';
+    const allowedGenders = new Set(['', 'Male', 'Female', 'Other']);
+    if (!allowedGenders.has(genderValue)) {
+        return res.status(400).json({ status: 'error', message: 'gender must be Male, Female, Other, or empty.' });
+    }
+    try {
+        const orgCtx = getActiveOrgContext(req);
+        const orgId = orgCtx.orgId || orgCtx.spreadsheetId || 'legacy';
+        const sheetEntry = await findStudentInSheets(req.params.studentId, orgCtx.spreadsheetId);
+        if (!sheetEntry || sheetEntry.ambiguous) {
+            return res.status(404).json({ status: 'error', message: 'Student not found.' });
+        }
+        await StudentProfileModel.updateOne(
+            { orgId, studentId: sheetEntry.studentId },
+            {
+                $set: {
+                    gender: genderValue || null,
+                    fullName: sheetEntry.studentName,
+                    lastUpdated: new Date(),
+                    updatedBy: req.admin.username,
+                },
+                $setOnInsert: { orgId, studentId: sheetEntry.studentId, enrollmentStatus: 'not_enrolled' },
+            },
+            { upsert: true },
+        );
+        return res.json({ status: 'success', studentId: sheetEntry.studentId, gender: genderValue || null });
+    } catch (err) {
+        console.error('student profile update error:', err);
+        return res.status(500).json({ status: 'error', message: 'Could not update student profile.' });
     }
 });
 
@@ -4318,7 +4504,7 @@ app.get('/api/facial/embeddings', requireAuth, async (req, res) => {
 // Face frames are processed on the server. The response contains a short-lived
 // one-use token; the browser cannot choose a Student ID and submit it directly
 // as a face attendance event.
-app.post('/api/facial/recognize', requireAuth, faceImageUpload.single('frame'), async (req, res) => {
+app.post('/api/facial/recognize', requireScannerOrAdminAuth, faceImageUpload.single('frame'), async (req, res) => {
     const orgCtx = getActiveOrgContext(req);
     const orgId = orgCtx.orgId || orgCtx.spreadsheetId || 'legacy';
     const now = Date.now();
@@ -4397,7 +4583,7 @@ app.post('/api/facial/recognize', requireAuth, faceImageUpload.single('frame'), 
     }
 });
 
-app.post('/api/scan', requireAuth, requirePermission('modify_attendance'), async (req, res) => {
+app.post('/api/scan', requireScannerOrAdminAuth, requirePermission('modify_attendance'), async (req, res) => {
     if (!DB_ENABLED || !dbReady) {
         return res.status(503).json({
             status: 'service_unavailable',
@@ -4689,7 +4875,10 @@ app.post('/api/scan', requireAuth, requirePermission('modify_attendance'), async
                 studentId: sheetEntry.studentId, name: studentName, sheet: sheetEntry.sheetName,
                 rowNumber: sheetEntry.rowNumber, mark: computedMark, statusText: attendanceStatus,
                 date: today, timestamp: new Date(), formattedTimestamp: timestamp,
-                method: scanMethod, fuzzyMatched: !!sheetEntry.fuzzyMatched,
+                method: scanMethod, actionType: scanMethod,
+                scannerDeviceId: String(req.headers['x-scanner-device-id'] || '').slice(0, 100) || null,
+                spreadsheetId: sheetEntry.spreadsheetId, orgId: orgCtx.orgId || null, environment: orgCtx.environment,
+                fuzzyMatched: !!sheetEntry.fuzzyMatched,
             }),
             appendScanLogSheet({ date: getScanLogDateString(), studentId: sheetEntry.studentId, name: studentName, timeIn: displayTime }, sheetEntry.spreadsheetId),
         ]).catch((err) => console.error('Post-scan log error:', err));
@@ -4752,24 +4941,32 @@ app.get('/api/attendance/students', requireAuth, requirePermission('view_attenda
         const orgCtx = getActiveOrgContext(req);
         const today = getTodayDateString();
         const reconciled = await reconcileAttendanceForOrg(orgCtx.spreadsheetId, orgCtx.orgId, orgCtx.environment);
-        if (!reconciled.sheetAvailable) {
-            return res.status(503).json({
-                status: 'error',
-                message: 'Google Sheets could not be checked. Attendance counts are hidden to avoid showing stale data.',
-                source: 'Google Sheets',
-            });
-        }
         const students = reconciled.students.map((s) => ({
             name: s.studentName,
             sheet: s.sheetName,
             todayMark: reconciled.marks.get(s.studentName.toLowerCase())?.mark || null,
             sheetSyncStatus: reconciled.marks.get(s.studentName.toLowerCase())?.sheetSyncStatus || 'unavailable',
         }));
+        const orgId = orgCtx.orgId || orgCtx.spreadsheetId || 'legacy';
+        const profiles = StudentProfileModel
+            ? await StudentProfileModel.find({ orgId }).select('studentId gender').lean()
+            : [];
+        const genderByStudentId = new Map(profiles.map((profile) => [String(profile.studentId).toLowerCase(), profile.gender]));
+        for (const student of students) {
+            student.gender = genderByStudentId.get(student.name.toLowerCase()) || null;
+        }
+        const classDelivery = await classDeliveryCollection.findOne({
+            spreadsheetId: attendanceScope(orgCtx.spreadsheetId),
+            environment: orgCtx.environment,
+            date: today,
+        });
         
         // Calculate statistics: Present includes Late records; Late/Excused/Absent are
         // still reported on their own so individual records keep their original status.
         const stats = {
             presentCount: 0,
+            malePresentCount: 0,
+            femalePresentCount: 0,
             lateCount: 0,
             excusedCount: 0,
             absentCount: 0,
@@ -4778,17 +4975,125 @@ app.get('/api/attendance/students', requireAuth, requirePermission('view_attenda
         };
         for (const student of students) {
             const mark = student.todayMark;
-            if (mark === '/' || mark === 'L') stats.presentCount++;
+            if (mark === '/') {
+                stats.presentCount++;
+                const gender = String(student.gender || '').trim().toLowerCase();
+                if (gender === 'male' || gender === 'm') stats.malePresentCount++;
+                if (gender === 'female' || gender === 'f') stats.femalePresentCount++;
+            }
             if (mark === 'L') stats.lateCount++;
             else if (mark === 'E') stats.excusedCount++;
-            else if (mark === 'X') stats.absentCount++;
+            else if (mark === 'X' && classDelivery?.status === 'Class Delivered') stats.absentCount++;
             else if (!mark) stats.unmarkedCount++;
         }
         
-        return res.json({ status: 'success', students, today, stats });
+        return res.json({
+            status: 'success',
+            students,
+            today,
+            stats,
+            classDeliveryStatus: classDelivery?.status || 'Pending',
+        });
     } catch (err) {
         console.error('attendance/students error:', err);
         return res.status(500).json({ status: 'error', message: err.message });
+    }
+});
+
+app.get('/api/class-delivery', requireAuth, requirePermission('view_attendance'), async (req, res) => {
+    if (!DB_ENABLED || !dbReady) {
+        return res.status(503).json({ status: 'error', message: 'Attendance database is temporarily unavailable.' });
+    }
+    const orgCtx = getActiveOrgContext(req);
+    const date = String(req.query.date || getTodayDateString());
+    if (!isValidISODate(date)) {
+        return res.status(400).json({ status: 'error', message: 'date must use YYYY-MM-DD format.' });
+    }
+    try {
+        const month = date.slice(0, 7);
+        const [year, monthNumber] = month.split('-').map(Number);
+        const daysInMonth = new Date(Date.UTC(year, monthNumber, 0)).getUTCDate();
+        const nextMonth = monthNumber === 12
+            ? `${year + 1}-01-01`
+            : `${year}-${String(monthNumber + 1).padStart(2, '0')}-01`;
+        const records = await classDeliveryCollection.find({
+            spreadsheetId: attendanceScope(orgCtx.spreadsheetId),
+            environment: orgCtx.environment,
+            date: { $gte: `${month}-01`, $lt: nextMonth },
+        }).toArray();
+        const current = records.find((record) => record.date === date);
+        const deliveredCount = records.filter((record) => record.status === 'Class Delivered').length;
+        const noClassCount = records.filter((record) => record.status === 'No Class').length;
+        return res.json({
+            status: 'success',
+            date,
+            deliveryStatus: current?.status || 'Pending',
+            deliveredCount,
+            noClassCount,
+            pendingCount: Math.max(0, daysInMonth - deliveredCount - noClassCount),
+        });
+    } catch (err) {
+        console.error('class-delivery read error:', err);
+        return res.status(500).json({ status: 'error', message: 'Could not load class delivery status.' });
+    }
+});
+
+app.put('/api/class-delivery', requireAuth, requirePermission('modify_attendance'), async (req, res) => {
+    if (!DB_ENABLED || !dbReady) {
+        return res.status(503).json({ status: 'error', message: 'Attendance database is temporarily unavailable.' });
+    }
+    const orgCtx = getActiveOrgContext(req);
+    const date = String(req.body?.date || '');
+    const deliveryStatus = String(req.body?.status || '');
+    if (!isValidISODate(date)) {
+        return res.status(400).json({ status: 'error', message: 'date must use YYYY-MM-DD format.' });
+    }
+    if (!CLASS_DELIVERY_STATUSES.has(deliveryStatus)) {
+        return res.status(400).json({ status: 'error', message: 'status must be Class Delivered, No Class, or Pending.' });
+    }
+    const now = new Date();
+    const filter = {
+        spreadsheetId: attendanceScope(orgCtx.spreadsheetId),
+        environment: orgCtx.environment,
+        date,
+    };
+    try {
+        await classDeliveryCollection.updateOne(filter, {
+            $set: {
+                ...filter,
+                status: deliveryStatus,
+                orgId: orgCtx.orgId || null,
+                updatedBy: req.admin.username,
+                updatedAt: now,
+            },
+            $setOnInsert: { createdAt: now },
+        }, { upsert: true });
+
+        let sheetSyncStatus = 'pending';
+        try {
+            await syncClassDeliveryMonthToSheets(filter.spreadsheetId, orgCtx.environment, date.slice(0, 7));
+            sheetSyncStatus = 'verified';
+        } catch (err) {
+            sheetSyncStatus = 'failed';
+            console.error(`Class delivery Sheets sync failed for ${date}:`, err.message);
+        }
+        await classDeliveryCollection.updateOne(filter, { $set: { sheetSyncStatus } });
+        if (ActivityLogModel) {
+            await ActivityLogModel.create({
+                orgId: orgCtx.orgId || null,
+                environment: orgCtx.environment,
+                administrator: req.admin.username,
+                category: 'Class Delivery',
+                action: 'update',
+                target: date,
+                newValue: deliveryStatus,
+                result: 'SUCCESS',
+            });
+        }
+        return res.json({ status: 'success', date, deliveryStatus, sheetSyncStatus });
+    } catch (err) {
+        console.error('class-delivery update error:', err);
+        return res.status(500).json({ status: 'error', message: 'Could not save class delivery status.' });
     }
 });
 
@@ -4806,6 +5111,7 @@ app.post('/api/attendance/override', requireAuth, requirePermission('modify_atte
         return res.status(403).json({ status: 'error', message: 'Discord override integration is disabled for this organisation/environment.' });
     }
     if (!studentName || !mark) return res.status(400).json({ status: 'error', message: 'studentName and mark are required' });
+    if (!String(reason || '').trim()) return res.status(400).json({ status: 'error', message: 'An override reason is required.' });
     if (['CHECK', 'CHECKOUT', 'OUT', 'C'].includes(normalizedMark)) {
         if (!isCheckoutEnabledForOrg(orgCtx)) {
             return res.status(403).json({ status: 'error', message: 'Time Out is only available for The eagles eye.' });
@@ -4930,9 +5236,15 @@ app.post('/api/attendance/override', requireAuth, requirePermission('modify_atte
         }
         await updateAttendanceSheetSync(sheetEntry.studentId, sheetEntry.spreadsheetId, sheetSyncStatus, new Date(), orgCtx.environment);
 
+        const studentProfile = StudentProfileModel
+            ? await StudentProfileModel.findOne({
+                orgId: orgCtx.orgId || orgCtx.spreadsheetId || 'legacy',
+                studentId: sheetEntry.studentId,
+            }).select('section').lean()
+            : null;
         const overrideRecord = {
             studentId: sheetEntry.studentId, studentName: sheetEntry.studentName,
-            sheet: sheetEntry.sheetName, moderator,
+            sheet: sheetEntry.sheetName, className: sheetEntry.sheetName, section: studentProfile?.section || null, moderator,
             oldMark: oldMark || null, newMark: mark === REMOVE_STATUS_MARK ? null : mark,
             oldStatus: oldMark ? (MARK_LABELS[oldMark] || oldMark) : 'Unmarked',
             newStatus: mark === REMOVE_STATUS_MARK ? 'Unmarked' : (MARK_LABELS[mark] || mark),
@@ -4947,6 +5259,28 @@ app.post('/api/attendance/override', requireAuth, requirePermission('modify_atte
             approvedBy: approvalDecisionBy,
         };
         await overrideLogCollection.insertOne(overrideRecord);
+        await scanLogCollection.insertOne({
+            studentId: overrideRecord.studentId,
+            name: overrideRecord.studentName,
+            sheet: overrideRecord.sheet,
+            rowNumber: sheetEntry.rowNumber,
+            mark: overrideRecord.newMark,
+            statusText: overrideRecord.newStatus,
+            date: today,
+            timestamp: overrideRecord.timestamp,
+            formattedTimestamp: getTimestamp(),
+            method: 'Attendance Override',
+            actionType: 'Attendance Override',
+            previousMark: overrideRecord.oldMark,
+            previousStatus: overrideRecord.oldStatus,
+            newStatus: overrideRecord.newStatus,
+            administrator: moderator,
+            moderator,
+            reason: overrideRecord.reason,
+            spreadsheetId: sheetEntry.spreadsheetId,
+            orgId: orgCtx.orgId || null,
+            environment: orgCtx.environment,
+        });
         // Append override details to the appropriate spreadsheet
         await appendOverrideLogSheet({
             spreadsheetId: sheetEntry.spreadsheetId,
@@ -5002,6 +5336,9 @@ app.post('/api/attendance/check-out', requireAuth, requirePermission('modify_att
     const { studentName, timeOut, reason } = req.body;
     if (!studentName) {
         return res.status(400).json({ status: 'error', message: 'studentName is required' });
+    }
+    if (!String(reason || '').trim()) {
+        return res.status(400).json({ status: 'error', message: 'An override reason is required.' });
     }
 
     const orgCtx = getActiveOrgContext(req);
@@ -5074,6 +5411,7 @@ app.post('/api/attendance/bulk-override', requireAuth, requirePermission('modify
     if (Array.isArray(studentList)) studentList = studentList.map((name) => String(name || '').trim()).filter(Boolean);
     if (!studentList || !Array.isArray(studentList) || studentList.length === 0 || !mark)
         return res.status(400).json({ status: 'error', message: 'students[] and mark are required' });
+    if (!String(reason || '').trim()) return res.status(400).json({ status: 'error', message: 'An override reason is required.' });
     if (!ALLOWED_MARKS.includes(mark) && mark !== REMOVE_STATUS_MARK) return res.status(400).json({ status: 'error', message: 'Invalid mark' });
     const today = getTodayDateString();
     const todaySheet = getTodaySheetLabel();
@@ -5150,9 +5488,15 @@ app.post('/api/attendance/bulk-override', requireAuth, requirePermission('modify
                 }
             }
             await updateAttendanceSheetSync(sheetEntry.studentId, sheetEntry.spreadsheetId, sheetSyncStatus, new Date(), orgCtx.environment);
+            const studentProfile = StudentProfileModel
+                ? await StudentProfileModel.findOne({
+                    orgId: orgCtx.orgId || orgCtx.spreadsheetId || 'legacy',
+                    studentId: sheetEntry.studentId,
+                }).select('section').lean()
+                : null;
             const overrideRecord = {
                 studentId: sheetEntry.studentId, studentName: sheetEntry.studentName,
-                sheet: sheetEntry.sheetName, moderator, oldMark: oldMark || null, newMark: mark === REMOVE_STATUS_MARK ? null : mark,
+                sheet: sheetEntry.sheetName, className: sheetEntry.sheetName, section: studentProfile?.section || null, moderator, oldMark: oldMark || null, newMark: mark === REMOVE_STATUS_MARK ? null : mark,
                 oldStatus: oldMark ? (MARK_LABELS[oldMark] || oldMark) : 'Unmarked',
                 newStatus: mark === REMOVE_STATUS_MARK ? 'Unmarked' : (MARK_LABELS[mark] || mark),
                 reason: reason || 'Bulk action', timeIn: null, date: today, timestamp: new Date(),
@@ -5165,6 +5509,28 @@ app.post('/api/attendance/bulk-override', requireAuth, requirePermission('modify
                 approvedBy: approvalDecisionBy,
             };
             await overrideLogCollection.insertOne(overrideRecord);
+            await scanLogCollection.insertOne({
+                studentId: overrideRecord.studentId,
+                name: overrideRecord.studentName,
+                sheet: overrideRecord.sheet,
+                rowNumber: sheetEntry.rowNumber,
+                mark: overrideRecord.newMark,
+                statusText: overrideRecord.newStatus,
+                date: today,
+                timestamp: overrideRecord.timestamp,
+                formattedTimestamp: getTimestamp(),
+                method: 'Attendance Override',
+                actionType: 'Attendance Override',
+                previousMark: overrideRecord.oldMark,
+                previousStatus: overrideRecord.oldStatus,
+                newStatus: overrideRecord.newStatus,
+                administrator: moderator,
+                moderator,
+                reason: overrideRecord.reason,
+                spreadsheetId: sheetEntry.spreadsheetId,
+                orgId: orgCtx.orgId || null,
+                environment: orgCtx.environment,
+            });
             await appendOverrideLogSheet({
                 spreadsheetId: sheetEntry.spreadsheetId,
                 studentName: sheetEntry.studentName,
@@ -5263,7 +5629,7 @@ app.get('/api/attendance/history', requireAuth, requirePermission('view_attendan
 });
 
 app.get('/api/attendance/overrides', requireAuth, requirePermission('view_logs'), async (req, res) => {
-    const { range, moderator, student } = req.query;
+    const { range, moderator, student, date, status } = req.query;
     const orgCtx = getActiveOrgContext(req);
     const filter = { orgId: orgCtx.orgId || orgCtx.spreadsheetId || null, environment: orgCtx.environment };
     const now = getManilaDate();
@@ -5271,11 +5637,46 @@ app.get('/api/attendance/overrides', requireAuth, requirePermission('view_logs')
     else if (range === 'week') { const s = new Date(now); s.setDate(now.getDate() - 7); filter.timestamp = { $gte: s }; }
     else if (range === 'month') { const s = new Date(now); s.setDate(now.getDate() - 30); filter.timestamp = { $gte: s }; }
     if (moderator) filter.moderator = moderator.toLowerCase();
-    if (student) filter.studentName = { $regex: student, $options: 'i' };
+    if (student) filter.studentName = { $regex: escapeRegExp(student), $options: 'i' };
+    if (date && /^\d{4}-\d{2}-\d{2}$/.test(String(date))) filter.date = date;
+    if (status) filter.newStatus = status;
     try {
         const logs = await overrideLogCollection.find(filter).sort({ timestamp: -1 }).limit(200).toArray();
         return res.json({ status: 'success', logs });
     } catch (err) { return res.status(500).json({ status: 'error', message: err.message }); }
+});
+
+app.get('/api/scan-logs', requireAuth, requirePermission('view_logs'), async (req, res) => {
+    const { student, date, administrator, actionType, status } = req.query;
+    const orgCtx = getActiveOrgContext(req);
+    const filter = {
+        spreadsheetId: attendanceScope(orgCtx.spreadsheetId),
+        environment: orgCtx.environment,
+        ...(orgCtx.orgId ? { orgId: orgCtx.orgId } : {}),
+    };
+    if (student) filter.name = { $regex: escapeRegExp(student), $options: 'i' };
+    if (administrator) filter.administrator = String(administrator).trim().toLowerCase();
+    if (date && /^\d{4}-\d{2}-\d{2}$/.test(String(date))) filter.date = date;
+    if (actionType) {
+        filter.$or = [
+            { actionType: String(actionType) },
+            { method: String(actionType) },
+        ];
+    }
+    if (status) {
+        filter.$and = [
+            ...(filter.$or ? [{ $or: filter.$or }] : []),
+            { $or: [{ statusText: String(status) }, { newStatus: String(status) }] },
+        ];
+        delete filter.$or;
+    }
+    try {
+        const logs = await scanLogCollection.find(filter).sort({ timestamp: -1 }).limit(300).toArray();
+        return res.json({ status: 'success', logs });
+    } catch (err) {
+        console.error('scan logs read error:', err);
+        return res.status(500).json({ status: 'error', message: 'Could not load scan logs.' });
+    }
 });
 
 
@@ -5484,18 +5885,23 @@ async function markAbsencesAtCutoff(currentTime = null) {
             const configuredCutoff = String(attendanceSettings.automaticAbsentTime || '07:31').slice(0, 5);
             if (currentTime && configuredCutoff !== currentTime) continue;
 
+            const classDelivery = await classDeliveryCollection.findOne({
+                spreadsheetId: attendanceScope(target.spreadsheetId),
+                environment: 'production',
+                date: today,
+            });
+            if (classDelivery?.status !== 'Class Delivered') {
+                console.log(`⏭️ Automatic absence marking skipped for ${orgName || target.spreadsheetId}: class is ${classDelivery?.status || 'Pending'}.`);
+                continue;
+            }
+
             await loadRosterIntoCache(target.spreadsheetId);
             const cacheKey = target.spreadsheetId || 'ALL';
             const allStudents = [...((rosterCache[cacheKey] && rosterCache[cacheKey].data.values()) || [])];
             if (allStudents.length === 0) continue;
 
-            // Reconcile the database from the live Sheets marks before
-            // marking absences; never let stale database data create a sheet mark.
+            // MongoDB is authoritative; Sheets are only a legacy import/sync target.
             const reconciled = await reconcileAttendanceForOrg(target.spreadsheetId, orgId, 'production');
-            if (!reconciled.sheetAvailable) {
-                console.warn(`⏸️ Automatic absence marking skipped for ${target.spreadsheetId}: Google Sheets could not be checked.`);
-                continue;
-            }
             const markedStudents = new Set();
             for (const [studentName, attendance] of reconciled.marks.entries()) {
                 if (ALLOWED_MARKS.includes(attendance.mark)) {
