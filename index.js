@@ -525,26 +525,31 @@ function requireIdAdmin(req, res, next) {
 }
 
 function getGoogleCredentials() {
-    if (process.env.GOOGLE_CREDENTIALS_JSON) {
+    const configuredCredentials = (process.env.GOOGLE_CREDENTIALS_JSON || '').trim();
+    if (configuredCredentials) {
         try {
-            return JSON.parse(process.env.GOOGLE_CREDENTIALS_JSON);
+            return JSON.parse(configuredCredentials);
         } catch (err) {
-            console.error('GOOGLE_CREDENTIALS_JSON is not valid JSON.');
+            throw new Error('GOOGLE_CREDENTIALS_JSON must contain valid service-account JSON.');
         }
     }
     if (fs.existsSync(CREDENTIALS_FILE)) {
-        try {
-            return JSON.parse(fs.readFileSync(CREDENTIALS_FILE, 'utf8'));
-        } catch (err) {
-            console.warn('Local credentials.json could not be parsed.');
-        }
+        return JSON.parse(fs.readFileSync(CREDENTIALS_FILE, 'utf8'));
     }
     return null;
 }
 
 const googleCredentials = getGoogleCredentials();
+const googleCredentialsFile = process.env.GOOGLE_APPLICATION_CREDENTIALS;
+if (!googleCredentials && !googleCredentialsFile) {
+    console.warn('Google Sheets credentials are not configured. Set GOOGLE_CREDENTIALS_JSON in the Render environment.');
+}
 const auth = new google.auth.GoogleAuth({
-    ...(googleCredentials ? { credentials: googleCredentials } : { keyFile: CREDENTIALS_FILE }),
+    ...(googleCredentials
+        ? { credentials: googleCredentials }
+        : googleCredentialsFile
+            ? { keyFile: googleCredentialsFile }
+            : {}),
     scopes: ['https://www.googleapis.com/auth/spreadsheets'],
 });
 
@@ -2562,6 +2567,9 @@ async function loadRosterIntoCache(spreadsheetId = null) {
     const now = Date.now();
     const existing = rosterCache[cacheKey];
     if (existing && (now - existing.loadedAt) < ROSTER_TTL_MS) return;
+    if (!googleCredentials && !googleCredentialsFile) {
+        throw new Error('Google Sheets credentials are not configured. Add the service-account JSON as GOOGLE_CREDENTIALS_JSON in Render, then redeploy.');
+    }
     const map = new Map();
     const targets = spreadsheetId ? getSpreadsheetTargets().filter(t => t.spreadsheetId === spreadsheetId) : getSpreadsheetTargets();
     for (const target of targets) {
