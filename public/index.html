@@ -236,6 +236,10 @@
 
     <!-- ── SCANNER (unified QR + Facial Recognition) ── -->
     <div id="scanner-view" class="view-panel">
+        <div id="admin-scanner-disabled-message" style="display:none;text-align:center;padding:38px 20px;border:1px solid #334155;border-radius:12px;background:#111827;color:#cbd5e1;">
+            <h2 style="margin-top:0;">Admin scanner is disabled</h2>
+            <p style="margin-bottom:0;">The public scanner remains available. To enable scanning here, go to Settings → Attendance and turn on “Enable scanner inside Admin”. Both scanners use the same attendance records for the selected organization and environment.</p>
+        </div>
         <h2 id="scanner-title" style="text-align:center">Attendance Scanner</h2>
         <p style="text-align:center;color:#666;font-size:.8rem;margin:-6px 0 12px;">Scans QR passes and recognized faces from the same camera — whichever is presented first.</p>
         <div id="reader"></div>
@@ -674,7 +678,7 @@
 
 <script>
     const PUBLIC_SCANNER_MODE = window.location.pathname === '/' || window.location.pathname === '/scanner';
-    let authToken = null, adminName = null, adminRole = null, adminPermissions = [];
+    let authToken = null, adminName = null, adminRole = null, adminPermissions = [], adminScannerEnabled = false;
     let scannerDeviceId = localStorage.getItem('scanner.deviceId');
     if (!scannerDeviceId) {
         scannerDeviceId = window.crypto?.randomUUID?.() || `scanner-${Date.now()}-${Math.random().toString(36).slice(2)}`;
@@ -732,6 +736,7 @@
         ],
         attendance: [
             { key:'enabled', label:'Attendance system enabled', type:'boolean' },
+            { key:'adminScannerEnabled', label:'Enable scanner inside Admin', type:'boolean', help:'The public scanner remains available independently. When enabled, the Admin scanner writes to the same attendance records for this organisation and environment.' },
             { key:'startTime', label:'Scanner opening time', type:'time', help:'When Training Period Restrictions are enabled, QR and facial-recognition scans open at this Manila time.' },
             { key:'endTime', label:'Scanner closing time', type:'time', help:'Scans stop at this Manila time; this time is not included in the allowed window.' },
             { key:'lateThreshold', label:'Late threshold (minutes)', type:'number', min:0 },
@@ -903,6 +908,7 @@
     function onOrgSwitch() {
         currentOrgId = document.getElementById('org-select').value;
         localStorage.setItem('currentOrgId', currentOrgId);
+        loadAdminScannerAvailability();
         updateScannerBranding();
         updateQrSheetOptions();
         allStudents = []; selectedStudents = new Set();
@@ -916,6 +922,7 @@
     function onEnvironmentSwitch() {
         currentEnvironment = document.getElementById('environment-select').value;
         localStorage.setItem('currentEnvironment', currentEnvironment);
+        loadAdminScannerAvailability();
         allStudents = []; selectedStudents = new Set();
         if (document.getElementById('settings-view').classList.contains('active')) loadSettings();
         else if (document.getElementById('attendance-view').classList.contains('active')) loadAttendanceStudents();
@@ -1026,7 +1033,8 @@
                 document.getElementById('tab-ids').style.display = adminPermissions.includes('*') || adminPermissions.includes('modify_students') || adminPermissions.includes('manage_facial_recognition') ? '' : 'none';
                 await loadOrganizations();
                 await loadAttendanceStudents();
-                switchView('scanner-view');
+                await loadAdminScannerAvailability();
+                switchView(adminScannerEnabled ? 'scanner-view' : 'attendance-view');
             } else {
                 errorDiv.innerText = 'Invalid username or password.';
                 errorDiv.style.display = 'block';
@@ -1036,7 +1044,7 @@
     }
 
     function logout() {
-        authToken = null; adminName = null; adminRole = null; adminPermissions = []; stopScanner();
+        authToken = null; adminName = null; adminRole = null; adminPermissions = []; adminScannerEnabled = false; stopScanner();
         document.getElementById('login-overlay').style.display = 'flex';
         document.getElementById('tab-bar').style.display = 'none';
         document.getElementById('system-restart-card').style.display = 'none';
@@ -1106,6 +1114,10 @@
 
     function switchView(viewId) {
         if (PUBLIC_SCANNER_MODE && viewId !== 'scanner-view') return;
+        if (!PUBLIC_SCANNER_MODE && viewId === 'scanner-view' && !adminScannerEnabled) {
+            showToast('Admin scanner is disabled. Enable it in Settings > Attendance.', true);
+            return;
+        }
         document.querySelector('.scanner-card').classList.toggle('settings-mode', viewId === 'settings-view');
         document.querySelectorAll('.view-panel').forEach(p => p.classList.remove('active'));
         document.getElementById(viewId).classList.add('active');
@@ -1117,6 +1129,36 @@
         if (viewId === 'attendance-view') loadAttendanceStudents();
         if (viewId === 'ids-view') loadIdStudents();
         if (viewId === 'settings-view') loadSettings();
+    }
+
+    function setAdminScannerAvailability(enabled) {
+        adminScannerEnabled = enabled === true;
+        if (PUBLIC_SCANNER_MODE) return;
+        const tab = document.getElementById('tab-scan');
+        const scannerView = document.getElementById('scanner-view');
+        const disabledMessage = document.getElementById('admin-scanner-disabled-message');
+        if (tab) tab.style.display = adminScannerEnabled ? '' : 'none';
+        if (scannerView) scannerView.classList.toggle('admin-disabled', !adminScannerEnabled);
+        if (disabledMessage) disabledMessage.style.display = adminScannerEnabled ? 'none' : '';
+        if (!adminScannerEnabled && scannerView?.classList.contains('active')) {
+            stopScanner();
+            scannerView.classList.remove('active');
+            document.getElementById('attendance-view').classList.add('active');
+            document.getElementById('tab-att').classList.add('active');
+        }
+    }
+
+    async function loadAdminScannerAvailability() {
+        if (PUBLIC_SCANNER_MODE || !authToken) return;
+        try {
+            const response = await fetch('/api/scanner/admin-status', { headers: authHeaders(), cache: 'no-store' });
+            const data = await response.json();
+            if (!response.ok || data.status !== 'success') throw new Error(data.message || 'Could not load Admin scanner availability.');
+            setAdminScannerAvailability(data.enabled);
+        } catch (err) {
+            setAdminScannerAvailability(false);
+            console.error('Failed to load Admin scanner availability:', err.message);
+        }
     }
 
     function renderSettingsMenu() {
@@ -1482,6 +1524,9 @@
             const data = await res.json();
             if (!res.ok || data.status !== 'success') throw new Error(data.message);
             settingsState[selectedSettingsCategory] = data.settings[selectedSettingsCategory] || next;
+            if (selectedSettingsCategory === 'attendance') {
+                setAdminScannerAvailability(settingsState.attendance.adminScannerEnabled);
+            }
             document.getElementById('settings-message').textContent = 'Saved and logged successfully.';
             renderSettingsFields();
         } catch (err) { document.getElementById('settings-message').textContent = err.message; }
@@ -2111,6 +2156,7 @@
     }
 
     async function startScanner() {
+        if (!PUBLIC_SCANNER_MODE && !adminScannerEnabled) return;
         if (html5QrcodeScanner || cameraStarting) return;
         cameraStarting = true;
         updateCameraLabel();

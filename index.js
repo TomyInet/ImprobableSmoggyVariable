@@ -300,7 +300,7 @@ const DEFAULT_SETTINGS = {
     general: { verboseLogging: false },
     organisation: { verboseLogging: false },
     attendance: {
-        enabled: true, startTime: '04:00', endTime: '16:00', lateThreshold: 15,
+        enabled: true, adminScannerEnabled: false, startTime: '04:00', endTime: '16:00', lateThreshold: 15,
         gracePeriod: 0, automaticLate: true, automaticAbsent: true,
         automaticAbsentTime: '07:31', automaticClosing: false,
         allowAfterClosing: false, administratorOverride: true, duplicateScanCooldown: 10,
@@ -3153,6 +3153,20 @@ async function reconcileAttendanceForOrg(spreadsheetId, orgId = null, environmen
 }
 
 const scannerSessionAttempts = new Map();
+app.get('/api/scanner/admin-status', requireAuth, async (req, res) => {
+    try {
+        const orgCtx = getActiveOrgContext(req);
+        const settings = await getOrganizationSettings(orgCtx.orgId, orgCtx.environment);
+        return res.json({
+            status: 'success',
+            enabled: settings.attendance?.adminScannerEnabled === true,
+        });
+    } catch (err) {
+        console.error('admin scanner settings read error:', err.message);
+        return res.status(500).json({ status: 'error', message: 'Could not load Admin scanner availability.' });
+    }
+});
+
 app.post('/api/scanner/session', (req, res) => {
     const now = Date.now();
     const address = req.ip || req.socket.remoteAddress || 'unknown';
@@ -4506,6 +4520,12 @@ app.get('/api/facial/embeddings', requireAuth, async (req, res) => {
 // as a face attendance event.
 app.post('/api/facial/recognize', requireScannerOrAdminAuth, faceImageUpload.single('frame'), async (req, res) => {
     const orgCtx = getActiveOrgContext(req);
+    if (req.admin?.tokenType !== 'scanner') {
+        const settings = await getOrganizationSettings(orgCtx.orgId, orgCtx.environment);
+        if (settings.attendance?.adminScannerEnabled !== true) {
+            return res.status(403).json({ status: 'admin_scanner_disabled', message: 'The scanner inside Admin is disabled. Enable it in Settings > Attendance.' });
+        }
+    }
     const orgId = orgCtx.orgId || orgCtx.spreadsheetId || 'legacy';
     const now = Date.now();
     for (const [key, value] of faceRecognitionTokens) {
@@ -4625,6 +4645,10 @@ app.post('/api/scan', requireScannerOrAdminAuth, requirePermission('modify_atten
         ...(scanSettings?.section36 || {}),
     };
     const attendanceSettings = scanSettings?.attendance || DEFAULT_SETTINGS.attendance;
+
+    if (req.admin?.tokenType !== 'scanner' && attendanceSettings.adminScannerEnabled !== true) {
+        return res.status(403).json({ status: 'admin_scanner_disabled', message: 'The scanner inside Admin is disabled. Enable it in Settings > Attendance.' });
+    }
 
     if (section36.trainingPeriodRestrictions
         && !isWithinTrainingWindow(new Date(), attendanceSettings.startTime, attendanceSettings.endTime)) {
