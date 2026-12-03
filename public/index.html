@@ -2187,6 +2187,8 @@
             // stream. No mirror/flip transform is applied to the video.
             await scanner.start({ facingMode: cameraFacingMode }, qrConfig, onQrSuccess, () => {});
             cameraStarting = false;
+            statusDiv.className = '';
+            statusDiv.textContent = 'Ready to Scan...';
             updateCameraLabel();
             updateFlashControl();
             if (flashMode === 'auto') startAutoFlash();
@@ -2980,6 +2982,8 @@
                 authToken = data.token;
                 currentOrgId = data.organizationId;
                 currentEnvironment = data.environment;
+                document.getElementById('status-overlay').className = '';
+                document.getElementById('status-overlay').textContent = 'Attendance service connected. Starting camera…';
                 switchView('scanner-view');
             } catch (err) {
                 document.getElementById('status-overlay').textContent = 'Scanner connection failed: ' + err.message + ' Reload to retry.';
